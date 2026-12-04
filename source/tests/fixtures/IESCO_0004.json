@@ -1,0 +1,11 @@
+{"provider":"IESCO","layout":"digital_breakdown","tariff":"A-1A(01)","sanctioned_load_kw":3,"bill_month":"SEP 26","reading_date":"25 SEP 26","issue_date":"26 SEP 26","due_date":"08 OCT 26",
+"previous_reading":9301,"current_reading":9459,"units_consumed":158,"meter_registers":[],
+"charges":[{"label":"Total Electricity Charges","type":"energy","amount":6102},{"label":"Subsidies","type":"subsidy","amount":3332},{"label":"Total FPA","type":"fpa","amount":267},{"label":"Net Electricity Charges","type":"other","amount":2770}],
+"total_charges":2770,"taxes":[],"total_taxes":498,"current_bill":3267,"arrears":0,"payable_within_due_date":3535,
+"late_payment_options":[{"window":"Till 12-OCT-26","surcharge_amount":139,"payable_amount":3674},{"window":"After 12-OCT-26","surcharge_amount":277,"payable_amount":3812}],
+"payable_after_due_date":3812,
+"fpa":{"amount":267,"reference_month":"Jul 26","units":110,"rate_per_unit":null,"evidence":"This bill includes Rs 267 FPA for 110 units consumed in July 26"},
+"net_metering":{"is_net_metered":false,"evidence":["tariff A-1A(01) domestic","single meter reading","no net-metering text or export units"]},
+"usage_history":[{"month":"Sep25","units":20},{"month":"Oct25","units":163},{"month":"Nov25","units":148},{"month":"Dec25","units":182},{"month":"Jan26","units":105},{"month":"Feb26","units":116},{"month":"Mar26","units":104},{"month":"Apr26","units":133},{"month":"May26","units":176},{"month":"Jun26","units":197},{"month":"Jul26","units":110},{"month":"Aug26","units":47}],
+"billing_history":[{"month":"Sep25","billed_amount":215,"payment_amount":215},{"month":"Oct25","billed_amount":1930,"payment_amount":1930},{"month":"Nov25","billed_amount":1971,"payment_amount":1971},{"month":"Dec25","billed_amount":1357,"payment_amount":1357},{"month":"Jan26","billed_amount":1415,"payment_amount":1415,"status":"EX"},{"month":"Feb26","billed_amount":2016,"payment_amount":2016},{"month":"Mar26","billed_amount":2665,"payment_amount":2665,"status":"EX"},{"month":"Apr26","billed_amount":3130,"payment_amount":3130,"status":"EX"},{"month":"May26","billed_amount":3634,"payment_amount":3634,"status":"EX"},{"month":"Jun26","billed_amount":894,"payment_amount":3600},{"month":"Jul26","billed_amount":566,"payment_amount":0},{"month":"Aug26","billed_amount":3198,"payment_amount":3198}],
+"notes":["Low-resolution photo"]}
