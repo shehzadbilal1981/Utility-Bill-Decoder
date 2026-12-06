@@ -90,14 +90,7 @@ class AnthropicClient:
     def _call(self, **kwargs):
         a = self._anthropic
         try:
-            try:
-                return self.client.messages.create(model=self.settings.model_name, **kwargs)
-            except a.BadRequestError as exc:
-                # Some newer models reject sampling parameters; retry once without them.
-                if "temperature" in str(exc).lower() and "temperature" in kwargs:
-                    kwargs.pop("temperature")
-                    return self.client.messages.create(model=self.settings.model_name, **kwargs)
-                raise
+            return self.client.messages.create(model=self.settings.model_name, **kwargs)
         except a.AuthenticationError as exc:
             raise LLMError("The API key was rejected (authentication error). Check ANTHROPIC_API_KEY.") from exc
         except a.NotFoundError as exc:
@@ -119,7 +112,6 @@ class AnthropicClient:
             tools=[tool],
             tool_choice={"type": "tool", "name": tool["name"]},
             max_tokens=max_tokens,
-            temperature=0,
         )
         for block in resp.content:
             if getattr(block, "type", None) == "tool_use" and block.name == tool["name"]:
@@ -130,7 +122,7 @@ class AnthropicClient:
 
     def complete(self, system: str, user: str, max_tokens: int = 1200) -> str:
         resp = self._call(system=system, messages=[{"role": "user", "content": user}],
-                          max_tokens=max_tokens, temperature=0)
+                          max_tokens=max_tokens)
         text = "".join(getattr(b, "text", "") for b in resp.content).strip()
         if not text:
             raise LLMError("The model returned an empty answer.")

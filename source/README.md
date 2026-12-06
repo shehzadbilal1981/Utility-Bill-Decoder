@@ -129,8 +129,7 @@ bill image ──► vision model (forced tool call, strict JSON schema)
     (including GST and ED on FPA) becomes taxes.
 - **Never guess.** Grey boxes, blanks and unreadable values become `null`. Handwriting and stamps are ignored.
   Personal identifiers are never extracted.
-- **Cost and reproducibility.** Results are cached by image hash, model and prompt version. Model calls use
-  temperature 0.
+- **Cost and reproducibility.** Results are cached by image hash, model and prompt version.
 
 ## Known limitations
 
