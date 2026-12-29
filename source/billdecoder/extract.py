@@ -28,7 +28,7 @@ class Extraction:
 
 def _cache_key(image_bytes: bytes, settings: Settings) -> str:
     h = hashlib.sha256(image_bytes)
-    h.update(f"{settings.model_name}|{PROMPT_VERSION}|tiles={settings.use_tiles}".encode())
+    h.update(f"{settings.model_name}|{settings.effort}|{PROMPT_VERSION}|tiles={settings.use_tiles}".encode())
     return h.hexdigest()[:32]
 
 

@@ -1,4 +1,4 @@
-"""Thin wrapper around the Anthropic Messages API: image preparation, forced tool calls, errors."""
+"""Thin wrapper around the Anthropic Messages API: image preparation, tool calls, errors."""
 from __future__ import annotations
 
 import base64
@@ -102,30 +102,31 @@ class AnthropicClient:
         except a.APIStatusError as exc:
             raise LLMError(f"Model API error {exc.status_code}: {getattr(exc, 'message', exc)}") from exc
 
-    def call_tool(self, system: str, content: list[dict], tool: dict, max_tokens: int = 8000,
-                  history: list[dict] | None = None) -> dict:
-        """Force a single tool call and return its input dict."""
-        messages = list(history or []) + [{"role": "user", "content": content}]
-        resp = self._call(
-            system=system,
-            messages=messages,
-            tools=[tool],
-            tool_choice={"type": "tool", "name": tool["name"]},
-            max_tokens=max_tokens,
-        )
-        for block in resp.content:
-            if getattr(block, "type", None) == "tool_use" and block.name == tool["name"]:
-                return dict(block.input)
-        if getattr(resp, "stop_reason", None) == "max_tokens":
-            raise LLMError("The model ran out of output tokens before finishing the extraction.")
+    def call_tool(self, system: str, content: list[dict], tool: dict, max_tokens: int = 20000) -> dict:
+        """Get one structured result through a tool call.
+
+        Current Claude models don't accept a forced tool choice, so the prompt asks for the call and a reply
+        without one is asked again. Thinking counts towards max_tokens, hence the generous limit.
+        """
+        reminder = {"type": "text", "text": f"Return the result only by calling the `{tool['name']}` tool."}
+        for attempt in range(2):
+            resp = self._call(system=system, messages=[{"role": "user", "content": content + [reminder]}], tools=[tool],
+                              tool_choice={"type": "auto"}, max_tokens=max_tokens,
+                              output_config={"effort": self.settings.effort})
+            if resp.stop_reason == "max_tokens":
+                raise LLMError("The model ran out of output tokens before finishing. Try a lower MODEL_EFFORT.")
+            for block in resp.content:
+                if block.type == "tool_use" and block.name == tool["name"]:
+                    return dict(block.input)
+            log.warning("No %s call in the model's reply (attempt %d)", tool["name"], attempt + 1)
         raise LLMError("The model did not return a structured result.")
 
-    def complete(self, system: str, user: str, max_tokens: int = 1200) -> str:
-        resp = self._call(system=system, messages=[{"role": "user", "content": user}],
-                          max_tokens=max_tokens)
-        text = "".join(getattr(b, "text", "") for b in resp.content).strip()
-        if not text:
-            raise LLMError("The model returned an empty answer.")
+    def complete(self, system: str, user: str, max_tokens: int = 8000) -> str:
+        resp = self._call(system=system, messages=[{"role": "user", "content": user}], max_tokens=max_tokens,
+                          output_config={"effort": "low"})
+        text = "".join(b.text for b in resp.content if b.type == "text").strip()
+        if not text or resp.stop_reason == "max_tokens":
+            raise LLMError("The model returned an empty or unfinished answer. Try again.")
         return text
 
 

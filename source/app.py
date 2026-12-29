@@ -1,247 +1,389 @@
-"""Streamlit app: upload a bill, see the extracted details, ask questions, generate the CSVs.
+"""Bill Helpdesk Assistant: upload bills, review each case, answer the customer, generate the CSVs.
 
 Run:  streamlit run app.py
+All extraction, checking and answering lives in `billdecoder`; this file is only the screen.
 """
 from __future__ import annotations
 
 import hashlib
+import logging
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
 
-from billdecoder.answers import answer_question, dname, mname
+from billdecoder.answers import BillView, answer_question, dname, mname
+from billdecoder.checks import CANT_CHECK, MATCH, NEEDS_REVIEW, READY, Check, case_status, run_checks
 from billdecoder.config import SOURCE_DIR, ConfigError, get_settings
-from billdecoder.extract import extract_bill
+from billdecoder.extract import Extraction, extract_bill
 from billdecoder.llm import AnthropicClient, BillImageError, LLMError, load_image
 from billdecoder.pipeline import IMAGE_EXTS, provider_hint, run_batch
+from billdecoder.reply import LANGUAGES, draft_reply
 
-st.set_page_config(page_title="Utility Bill Decoder", page_icon="⚡", layout="wide")
-
-EXPLAIN = {
-    "energy": "Cost of the units (kWh) you used, at your tariff's per-unit rates.",
-    "fixed": "A fixed monthly charge based on your sanctioned load, payable whatever you use.",
-    "fpa": "Fuel price adjustment: a later correction for the actual cost of fuel used to generate electricity in an earlier month.",
-    "quarterly_adjustment": "Quarterly tariff adjustment set by the regulator, charged per unit (can be a credit).",
-    "surcharge": "An additional per-unit surcharge added by the government (e.g. to pay down power-sector debt).",
-    "meter_rent": "Rent for the meter or service connection.",
-    "subsidy": "Government subsidy that reduces your bill.",
-    "other": "Other charge or adjustment printed on the bill.",
-    "gst": "General sales tax on electricity.",
-    "electricity_duty": "Provincial electricity duty.",
-    "income_tax": "Advance income tax collected with the bill.",
-    "municipal_tax": "Municipal / local government charge collected with the bill.",
-    "other_tax": "Other government tax (extra tax, further tax, TV fee, ...).",
-}
-SAMPLE_QUESTIONS = [
-    "Is this a net-metered (solar) connection or a standard connection?",
-    "How much fuel adjustment am I being charged, and for which month?",
-    "What are my average monthly units consumed, and how does this month compare?",
-    "If I don't pay on time, what late payment surcharges will be added?",
-    "How much of my bill is taxes?",
-]
+log = logging.getLogger(__name__)
+UNREADABLE = "Couldn't read"
+STATUS_ICON = {READY: "🟢", NEEDS_REVIEW: "🟠", UNREADABLE: "🔴"}
+CHARGE_NAMES = {"energy": "Energy", "fixed": "Fixed", "fpa": "Fuel adjustment", "quarterly_adjustment": "Quarterly adjustment",
+                "surcharge": "Surcharge", "meter_rent": "Meter rent", "subsidy": "Subsidy", "other": "Other",
+                "gst": "GST", "electricity_duty": "Electricity duty", "income_tax": "Income tax",
+                "municipal_tax": "Municipal tax", "other_tax": "Other tax"}
+EXAMPLES = ["Why is it so high?", "If I don't pay on time, what late payment surcharges will be added?",
+            "What am I paying before taxes?", "Am I consuming more units than in the same month last year?"]
 
 
+@dataclass
+class Case:
+    key: str
+    name: str
+    image: bytes
+    extraction: Extraction | None = None
+    error: str | None = None
+    checks: list[Check] = field(default_factory=list)
+    status: str = UNREADABLE
+    reasons: list[str] = field(default_factory=list)
+    answers: list[dict] = field(default_factory=list)
+
+
+# ----------------------------------------------------------------------------- helpers
 def money(x) -> str:
     if x is None:
-        return "—"
-    return f"Rs {x:,.2f}".replace(".00", "")
+        return "Not shown"
+    return f"PKR {x:,.2f}".removesuffix(".00")
 
 
 def show(x) -> str:
-    return "—" if x is None else (f"{x:,}" if isinstance(x, (int, float)) else str(x))
+    if x is None:
+        return "Not shown"
+    return f"{x:,}" if isinstance(x, (int, float)) else str(x)
+
+
+def cases() -> dict[str, Case]:
+    return st.session_state.setdefault("cases", {})
 
 
 @st.cache_resource(show_spinner=False)
-def get_client():
-    return AnthropicClient(get_settings())
+def get_client(_settings, model: str, key_hash: str) -> AnthropicClient:
+    """One client per model and key; the hash makes a changed key take effect without exposing it."""
+    return AnthropicClient(_settings)
 
 
-def sample_bills() -> dict[str, Path]:
-    out = {}
-    for split in ("test", "train"):
-        folder = SOURCE_DIR / "data" / split / "bills"
-        if folder.is_dir():
-            for p in sorted(folder.iterdir()):
-                if p.suffix.lower() in IMAGE_EXTS:
-                    out[f"{p.stem} ({split})"] = p
-    return out
+def client_or_none(settings) -> AnthropicClient | None:
+    if not has_key(settings):
+        return None
+    return get_client(settings, settings.model_name, hashlib.sha256(settings.api_key.encode()).hexdigest())
 
 
-# ----------------------------------------------------------------------------- sidebar
-settings = get_settings()
-with st.sidebar:
-    st.title("⚡ Utility Bill Decoder")
-    st.caption("KE · LESCO · IESCO electricity bills")
-    key_ok = bool(settings.api_key and not settings.api_key.startswith("your-"))
-    st.markdown(f"**Model:** `{settings.model_provider} / {settings.model_name}`")
-    if key_ok:
-        st.success("API key loaded", icon="🔑")
+def has_key(settings) -> bool:
+    return bool(settings.api_key and not settings.api_key.startswith("your-"))
+
+
+def read_case(case: Case, settings) -> None:
+    """Extract and check one bill. Problems are stored on the case, so one bad file never blocks the rest."""
+    case.error = None
+    try:
+        case.extraction = extract_bill(case.image, settings, provider_hint=provider_hint(case.name))
+    except (ConfigError, LLMError, BillImageError) as exc:
+        case.error, case.status = str(exc), UNREADABLE
+        return
+    except Exception:
+        log.exception("Unexpected error while reading %s", case.name)
+        case.error, case.status = "Something unexpected went wrong while reading this bill. Try again.", UNREADABLE
+        return
+    case.checks = run_checks(case.extraction.level1, case.extraction.record)
+    case.status, case.reasons = case_status(case.extraction.level1, case.checks)
+
+
+def add_bills(files: list[tuple[str, bytes]], settings) -> None:
+    new = []
+    for name, data in files:
+        key = hashlib.sha256(data).hexdigest()[:16]
+        if key not in cases():
+            new.append(Case(key, Path(name).stem, data))
+    if not new:
+        st.toast("Those bills are already in the case list.")
+        return
+    bar = st.progress(0.0)
+    for i, case in enumerate(new):
+        bar.progress(i / len(new), f"Reading {case.name} ({i + 1} of {len(new)})")
+        read_case(case, settings)
+        cases()[case.key] = case
+    bar.empty()
+    st.session_state["selected"] = new[0].key
+
+
+# ----------------------------------------------------------------------------- sidebar: results
+def sidebar(settings) -> None:
+    with st.sidebar:
+        st.header("Generate results")
+        st.caption("Reads every bill in a folder and writes level1.csv and level2.csv.")
+        bills = st.text_input("Bills folder", str(SOURCE_DIR / "data" / "test" / "bills"))
+        templates = st.text_input("CSV templates folder", str(SOURCE_DIR / "data" / "test" / "csv"))
+        out = st.text_input("Output folder", str(SOURCE_DIR.parent / "output"))
+        if st.button("Generate CSV files", width="stretch"):
+            generate(Path(bills), Path(templates), Path(out), settings)
+        for path in st.session_state.get("generated", []):
+            if Path(path).exists():
+                st.download_button(f"Download {Path(path).name}", Path(path).read_bytes(), file_name=Path(path).name,
+                                   mime="text/csv", width="stretch")
+        st.divider()
+        st.caption(f"Model: {settings.model_name}")
+
+
+def generate(bills: Path, templates: Path, out: Path, settings) -> None:
+    lines: list[str] = []
+    box = st.empty()
+
+    def progress(msg: str) -> None:
+        lines.append(msg)
+        box.code("\n".join(line for line in lines if not line.startswith("Done:")))
+
+    try:
+        with st.spinner("Reading the bills"):
+            summary = run_batch(bills, out, templates / "level1.csv", templates / "level2.csv",
+                                records_dir=SOURCE_DIR / "runs", settings=settings, progress=progress)
+    except (ConfigError, LLMError, OSError) as exc:
+        st.error(str(exc))
+        return
+    st.session_state["generated"] = [summary["level1_csv"], summary["level2_csv"]]
+    if summary["failed"]:
+        st.warning(f"These bills could not be read: {', '.join(summary['failed'])}. Run it again before submitting.")
     else:
-        st.warning("No API key set. Copy `.env.example` to `.env` and add your key. "
-                   "Previously extracted (cached) bills still work.", icon="🔑")
+        st.success(f"{summary['bills']} bills and {summary['answers']} answers written.")
 
-    st.divider()
-    st.subheader("Generate results (batch)")
-    bills_dir = st.text_input("Bills folder", str(SOURCE_DIR / "data" / "test" / "bills"))
-    out_dir = st.text_input("Output folder", str(SOURCE_DIR.parent / "output"))
-    tpl_dir = st.text_input("CSV templates folder", str(SOURCE_DIR / "data" / "test" / "csv"))
-    if st.button("Generate level1.csv + level2.csv", type="primary", width="stretch"):
-        log = st.empty()
-        lines: list[str] = []
 
-        def progress(msg: str):
-            lines.append(msg)
-            log.code("\n".join(lines[-14:]))
-
-        try:
-            with st.spinner("Processing bills…"):
-                summary = run_batch(Path(bills_dir), Path(out_dir), Path(tpl_dir) / "level1.csv",
-                                    Path(tpl_dir) / "level2.csv", records_dir=SOURCE_DIR / "runs",
-                                    settings=settings, progress=progress)
-            if summary["failed"]:
-                st.warning(f"Finished with {len(summary['failed'])} failed bill(s): {', '.join(summary['failed'])}")
+# ----------------------------------------------------------------------------- upload and case list
+def upload_area(settings) -> None:
+    with st.expander("Add bills", expanded=not cases()):
+        with st.form("upload", clear_on_submit=True, border=False):
+            files = st.file_uploader("Bill images (PNG or JPG)", type=["png", "jpg", "jpeg"], accept_multiple_files=True)
+            submitted = st.form_submit_button("Read bills", type="primary")
+        if submitted:
+            if files:
+                add_bills([(f.name, f.getvalue()) for f in files], settings)
+                st.rerun()
             else:
-                st.success(f"Wrote {summary['bills']} JSON rows and {summary['answers']} answers.")
-            for name in ("level1_csv", "level2_csv"):
-                p = Path(summary[name])
-                st.download_button(f"Download {p.name}", p.read_bytes(), file_name=p.name, mime="text/csv",
-                                   width="stretch")
-        except (ConfigError, LLMError, FileNotFoundError) as exc:
-            st.error(str(exc))
+                st.info("Choose one or more bill images first.")
+        folder = SOURCE_DIR / "data" / "train" / "bills"
+        if folder.is_dir() and st.button("Use the training bills"):
+            add_bills([(p.name, p.read_bytes()) for p in sorted(folder.iterdir()) if p.suffix.lower() in IMAGE_EXTS], settings)
+            st.rerun()
 
-# ----------------------------------------------------------------------------- bill input
-st.header("Decode your electricity bill")
-src_col1, src_col2 = st.columns([3, 2])
-with src_col1:
-    upload = st.file_uploader("Upload a bill image (PNG or JPG)", type=["png", "jpg", "jpeg", "webp"])
-with src_col2:
-    samples = sample_bills()
-    choice = st.selectbox("…or pick a sample bill", ["—"] + list(samples))
 
-image_bytes, bill_name = None, None
-if upload is not None:
-    image_bytes, bill_name = upload.getvalue(), Path(upload.name).stem
-elif choice != "—":
-    image_bytes, bill_name = samples[choice].read_bytes(), samples[choice].stem
+def case_list() -> Case | None:
+    """Filterable list; returns the selected case."""
+    everything = list(cases().values())
+    counts = {s: sum(c.status == s for c in everything) for s in STATUS_ICON}
+    st.subheader("Cases")
+    st.caption(" · ".join(f"{STATUS_ICON[s]} {n} {s.lower()}" for s, n in counts.items() if n))
 
-if image_bytes is None:
-    st.info("Upload a bill or choose a sample to begin.")
-    st.stop()
+    f1, f2, f3 = st.columns(3)
+    status = f1.selectbox("Status", ["All", *[s for s in STATUS_ICON if counts[s]]])
+    providers = sorted({c.extraction.level1["provider"] or "Unknown" for c in everything if c.extraction})
+    provider = f2.selectbox("Provider", ["All", *providers])
+    order = f3.selectbox("Sort by", ["Order added", "Due date (earliest first)", "Amount payable (highest first)"])
 
-bill_key = hashlib.sha256(image_bytes).hexdigest()[:16]
-try:
-    preview = load_image(image_bytes)
-except BillImageError as exc:
-    st.error(f"Could not open this file: {exc}")
-    st.stop()
+    def l1(c: Case, name: str):
+        return c.extraction.level1[name] if c.extraction else None
 
-img_col, data_col = st.columns([2, 3], gap="large")
-with img_col:
-    st.image(preview, caption=bill_name, width="stretch")
+    rows = [c for c in everything if status in ("All", c.status)
+            and (provider == "All" or (c.extraction and (l1(c, "provider") or "Unknown") == provider))]
+    if order.startswith("Due"):
+        rows.sort(key=lambda c: l1(c, "due_date") or "9999")
+    elif order.startswith("Amount"):
+        rows.sort(key=lambda c: -(l1(c, "payable_within_due_date") or 0))
+    if not rows:
+        st.info("No cases match these filters.")
+        return None
 
-with data_col:
-    state = st.session_state.setdefault("extractions", {})
-    if bill_key not in state:
-        if st.button("Extract bill details", type="primary"):
-            try:
-                with st.spinner("Reading the bill… (20-60 s)"):
-                    state[bill_key] = extract_bill(image_bytes, settings, provider_hint=provider_hint(bill_name or ""))
-            except (ConfigError, LLMError, BillImageError) as exc:
-                st.error(str(exc))
-            except Exception as exc:  # unexpected: still show something useful
-                st.error(f"Unexpected error while extracting: {exc}")
-        if bill_key not in state:
-            st.stop()
+    table = pd.DataFrame([{"Case": c.name, "Status": f"{STATUS_ICON[c.status]} {c.status}"} if c.extraction is None else {
+        "Case": c.name, "Provider": show(l1(c, "provider")),
+        "Bill month": mname(l1(c, "bill_month")) if l1(c, "bill_month") else "Not shown",
+        "Amount payable": money(l1(c, "payable_within_due_date")),
+        "Due date": dname(l1(c, "due_date")) if l1(c, "due_date") else "Not shown",
+        "Status": f"{STATUS_ICON[c.status]} {c.status}"} for c in rows],
+        columns=["Case", "Provider", "Bill month", "Amount payable", "Due date", "Status"]).fillna("")
+    # The key changes with the visible rows, so a stale row selection never points at a different case.
+    key = "cases-" + hashlib.md5("".join(c.key for c in rows).encode()).hexdigest()[:8]
+    picked = st.dataframe(table, hide_index=True, width="stretch", on_select="rerun", selection_mode="single-row", key=key)
+    if picked.selection.rows:
+        st.session_state["selected"] = rows[picked.selection.rows[0]].key
+    st.caption("Tick a row to open that case.")
+    visible = {c.key: c for c in rows}
+    return visible.get(st.session_state.get("selected")) or rows[0]
 
-    ext = state[bill_key]
-    r, l1 = ext.record, ext.level1
-    st.subheader(f"{show(l1['provider'])} bill · {mname(l1['bill_month']) if l1['bill_month'] else '—'}")
-    if ext.from_cache:
-        st.caption("Loaded from cache.")
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Payable by due date", money(l1["payable_within_due_date"]))
-    m2.metric("Due date", dname(l1["due_date"]) if l1["due_date"] else "—")
-    m3.metric("After due date", money(l1["payable_after_due_date"]))
-    m4.metric("Units used", show(l1["units_consumed"]))
 
-    tab_sum, tab_items, tab_hist, tab_json = st.tabs(["Summary", "Charges & taxes", "History", "JSON"])
-    with tab_sum:
-        rows = [
-            ("Tariff", l1["tariff"]), ("Sanctioned load (kW)", l1["sanctioned_load_kw"]),
-            ("Bill month", l1["bill_month"]), ("Reading date", l1["reading_date"]), ("Issue date", l1["issue_date"]),
-            ("Due date", l1["due_date"]), ("Previous reading", l1["previous_reading"]),
-            ("Current reading", l1["current_reading"]), ("Units consumed", l1["units_consumed"]),
-            ("Total charges", money(l1["total_charges"])), ("Total taxes", money(l1["total_taxes"])),
-            ("Current bill", money(l1["current_bill"])), ("Arrears", money(l1["arrears"])),
-            ("Payable within due date", money(l1["payable_within_due_date"])),
-            ("Payable after due date", money(l1["payable_after_due_date"])),
-        ]
-        st.dataframe(pd.DataFrame([(k, show(v)) for k, v in rows], columns=["Field", "Value"]),
+# ----------------------------------------------------------------------------- one case
+def details_tab(case: Case) -> None:
+    l1, record = case.extraction.level1, case.extraction.record
+    a, b = st.columns(2)
+    a.metric("Payable by due date", money(l1["payable_within_due_date"]))
+    b.metric("Payable after due date", money(l1["payable_after_due_date"]))
+
+    def table(rows: list[tuple[str, str]]) -> None:
+        st.dataframe(pd.DataFrame(rows, columns=["Detail", "Value"]), hide_index=True, width="stretch")
+
+    st.markdown("**Bill and dates**")
+    table([("Provider", show(l1["provider"])), ("Tariff", show(l1["tariff"])),
+           ("Sanctioned load", f"{show(l1['sanctioned_load_kw'])} kW" if l1["sanctioned_load_kw"] is not None else "Not shown"),
+           ("Bill month", mname(l1["bill_month"]) if l1["bill_month"] else "Not shown"),
+           *[(label, dname(l1[k]) if l1[k] else "Not shown") for label, k in
+             (("Reading date", "reading_date"), ("Issue date", "issue_date"), ("Due date", "due_date"))]])
+    st.markdown("**Readings**")
+    table([("Previous reading", show(l1["previous_reading"])), ("Current reading", show(l1["current_reading"])),
+           ("Units consumed", show(l1["units_consumed"]))])
+    registers = record.get("meter_registers") or []
+    if len(registers) > 1:
+        st.caption("This bill has several meter rows:")
+        st.dataframe(pd.DataFrame([{"Row": r["name"], "Previous": show(r["previous_reading"]),
+                                    "Current": show(r["current_reading"]), "Units": show(r["units"])} for r in registers]),
                      hide_index=True, width="stretch")
-        regs = r.get("meter_registers") or []
-        if len(regs) > 1:
-            st.caption("Meter registers")
-            st.dataframe(pd.DataFrame(regs), hide_index=True, width="stretch")
-        if ext.problems:
-            with st.expander(f"⚠️ {len(ext.problems)} consistency warning(s)"):
-                for p in ext.problems:
-                    st.write("- " + p)
-    with tab_items:
-        for title, items, total in (("Charges", r.get("charges") or [], l1["total_charges"]),
-                                    ("Taxes", r.get("taxes") or [], l1["total_taxes"])):
-            st.markdown(f"**{title}** — printed total: {money(total)}")
-            if items:
-                st.dataframe(pd.DataFrame([{"Line": i["label"], "Type": i["type"], "Amount (Rs)": i["amount"],
-                                            "What it means": EXPLAIN.get(i["type"], "")} for i in items]),
-                             hide_index=True, width="stretch")
-            else:
-                st.caption("No individual lines printed (only a combined amount).")
-    with tab_hist:
-        hist = r.get("usage_history") or []
-        if hist:
-            df = pd.DataFrame(hist).set_index("month")
-            st.bar_chart(df["units"], y_label="Units (kWh)")
-        bh = r.get("billing_history") or []
-        if bh:
-            st.dataframe(pd.DataFrame(bh), hide_index=True, width="stretch")
-        if not hist and not bh:
-            st.caption("No history printed on this bill.")
-    with tab_json:
+    for title, items, total, empty in (
+            ("Charges", record["charges"], l1["total_charges"], "No separate charge lines were found."),
+            ("Taxes", record["taxes"], l1["total_taxes"], "The bill shows no separate tax lines.")):
+        st.markdown(f"**{title}**")
+        if items:
+            st.dataframe(pd.DataFrame([{"Line": i["label"], "Type": CHARGE_NAMES.get(i["type"], i["type"]),
+                                        "Amount": money(i["amount"])} for i in items]), hide_index=True, width="stretch")
+        else:
+            st.caption(empty)
+        st.markdown(f"Printed total: {money(total)}")
+    st.markdown("**Amounts**")
+    table([("Current bill", money(l1["current_bill"])), ("Arrears", money(l1["arrears"])),
+           ("Payable by due date", money(l1["payable_within_due_date"])),
+           ("Payable after due date", money(l1["payable_after_due_date"]))])
+    with st.expander("Level 1 JSON"):
         st.json(l1)
-        with st.expander("Full extracted record (history, FPA, notes)"):
-            st.json(r)
 
-# ----------------------------------------------------------------------------- Q&A
-st.divider()
-st.subheader("Ask about this bill")
-chat = st.session_state.setdefault("chat", {}).setdefault(bill_key, [])
-cols = st.columns(len(SAMPLE_QUESTIONS))
-clicked = None
-for c, q in zip(cols, SAMPLE_QUESTIONS):
-    if c.button(q, width="stretch"):
-        clicked = q
-for turn in chat:
-    with st.chat_message("user"):
-        st.write(turn["q"])
-    with st.chat_message("assistant"):
-        st.write(turn["a"])
-        st.caption(turn["method"])
-question = st.chat_input("Type a question about this bill…") or clicked
-if question:
-    with st.chat_message("user"):
-        st.write(question)
-    with st.chat_message("assistant"):
+
+def checks_tab(case: Case) -> None:
+    if case.status == READY:
+        st.success("Ready. No check found a mismatch.")
+    else:
+        st.warning("Needs review. " + ". ".join(case.reasons) + ".")
+    for c in case.checks:
+        icon = {MATCH: "✅", CANT_CHECK: "➖"}.get(c.result, "⚠️")
+        with st.container(border=True):
+            st.markdown(f"{icon} **{c.name}: {c.result}**")
+            if c.compared:
+                st.write(c.compared)
+            if c.note:
+                st.caption(c.note)
+    st.caption("Differences of up to 1 are treated as rounding. The checks never change the extracted values.")
+
+
+def usage_tab(case: Case) -> None:
+    v = BillView(case.extraction.record)
+    usage = dict(v.usage)
+    if v.bm and v.units is not None:
+        usage[v.bm] = v.units
+    if len(usage) < 2:
+        st.info("No readable usage history on this bill.")
+        return
+    df = pd.DataFrame({"Month": sorted(usage), "Units": [usage[m] for m in sorted(usage)]})
+    st.bar_chart(df, x="Month", y="Units")
+    history = [u for _, u in v.prev12()]
+    average = sum(history) / len(history) if history else 0
+    unusual = [m for m in sorted(usage) if average > 0 and (usage[m] > 1.5 * average or usage[m] < 0.5 * average)]
+    if average > 0:
+        st.write(f"Average before this bill: {average:,.1f} units a month.")
+        if unusual:
+            st.write("Unusual months (more than 50% above or below average): "
+                     + ", ".join(f"{mname(m)} ({usage[m]:,g} units)" for m in unusual) + ".")
+
+
+def ask_tab(case: Case, settings) -> None:
+    st.caption("Examples")
+    cols = st.columns(2)
+    for i, q in enumerate(EXAMPLES):
+        if cols[i % 2].button(q, key=f"ex-{case.key}-{i}", width="stretch"):
+            st.session_state[f"q-{case.key}"] = q
+    with st.form(f"ask-{case.key}", border=False):
+        question = st.text_area("Customer's question", key=f"q-{case.key}", height=80)
+        asked = st.form_submit_button("Get answer", type="primary")
+    if asked and question.strip():
         try:
-            client = None
-            if key_ok:
-                client = get_client()
-            with st.spinner("Thinking…"):
-                answer, method = answer_question(ext.record, question, client)
+            with st.spinner("Working out the answer"):
+                answer, method = answer_question(case.extraction.record, question.strip(), client_or_none(settings))
+            if method == "unavailable":
+                st.error("This question needs the model, and no API key is set. Add one to source/.env and restart the app.")
+            else:
+                case.answers.insert(0, {"q": question.strip(), "a": answer, "method": method, "draft": None, "note": ""})
         except (ConfigError, LLMError) as exc:
-            answer, method = f"Sorry, I couldn't answer that: {exc}", "error"
-        label = {"model": "Answered by the model, grounded in the extracted bill data and code-computed facts",
-                 "unavailable": "Model not configured"}.get(method, f"Calculated in code ({method.split(':')[-1]})")
-        st.write(answer)
-        st.caption(label)
-    chat.append({"q": question, "a": answer, "method": label})
+            st.error(f"The question couldn't be answered. {exc}")
+    elif asked:
+        st.info("Type a question first.")
+
+    for n, item in enumerate(case.answers):
+        ident = f"{case.key}-{len(case.answers) - n}"
+        with st.container(border=True):
+            st.markdown(f"**{item['q']}**")
+            st.text(item["a"])
+            st.caption("Answered by the model from the bill's data. Check the figures before replying."
+                       if item["method"] == "model" else "Calculated in code from the bill's figures.")
+            c1, c2 = st.columns([1, 1], vertical_alignment="bottom")
+            language = c1.selectbox("Reply language", LANGUAGES, key=f"lang-{ident}")
+            if c2.button("Draft reply", key=f"draft-{ident}", width="stretch"):
+                with st.spinner("Drafting"):
+                    item["draft"], item["note"] = draft_reply(item["q"], item["a"], client_or_none(settings), language)
+                st.session_state[f"text-{ident}"] = item["draft"]
+            if item["draft"]:
+                if case.status != READY:
+                    st.warning("This case needs review. Check the bill before sending a reply.")
+                st.session_state.setdefault(f"text-{ident}", item["draft"])
+                item["draft"] = st.text_area("Reply (edit before sending)", key=f"text-{ident}", height=280)
+                st.caption(item["note"])
+                with st.expander("Copy the reply"):
+                    st.code(item["draft"], language=None, wrap_lines=True)
+
+
+def case_view(case: Case, settings) -> None:
+    st.divider()
+    st.subheader(f"{STATUS_ICON[case.status]} {case.name}")
+    left, right = st.columns(2, gap="large")
+    with left:
+        try:
+            st.image(load_image(case.image), width="stretch")
+        except BillImageError:
+            st.info("This file can't be shown as an image.")
+    with right:
+        if case.extraction is None:
+            st.error(f"This bill couldn't be read. {case.error}")
+            c1, c2 = st.columns(2)
+            if c1.button("Try again", type="primary", width="stretch"):
+                with st.spinner("Reading the bill"):
+                    read_case(case, settings)
+                st.rerun()
+            if c2.button("Remove case", width="stretch"):
+                cases().pop(case.key)
+                st.rerun()
+            return
+        details, checks, ask, usage = st.tabs(["Details", "Bill check", "Questions and reply", "Usage history"])
+        with details:
+            details_tab(case)
+        with checks:
+            checks_tab(case)
+        with ask:
+            ask_tab(case, settings)
+        with usage:
+            usage_tab(case)
+
+
+def main() -> None:
+    st.set_page_config(page_title="Bill Helpdesk Assistant", page_icon="⚡", layout="wide")
+    settings = get_settings()
+    sidebar(settings)
+    st.title("Bill Helpdesk Assistant")
+    if not has_key(settings):
+        st.warning("No API key is set, so new bills can't be read. Copy source/.env.example to source/.env, "
+                   "add your key and restart the app.")
+    upload_area(settings)
+    if not cases():
+        st.info("Add one or more bills to start.")
+        return
+    case = case_list()
+    if case:
+        case_view(case, settings)
+
+
+main()

@@ -26,6 +26,9 @@ subsidy (negative), other.
 - `payable_after_due_date`: if several late amounts are printed, the highest one. List every stage in \
 `late_payment_options`.
 - `units_consumed`: the units billed for the current month as printed.
+- `multiplying_factor`: the number under "MF" in the meter section, null if the bill has no MF.
+- If the meter section has more than one reading row, set previous_reading and current_reading to null and list \
+every row in `meter_registers`.
 
 LAYOUT GUIDE
 1) KE (orange K-Electric bill), layout="ke":
@@ -123,3 +126,19 @@ PRE-COMPUTED FACTS (calculated in code from the bill data):
 {facts}
 
 QUESTION: {question}"""
+
+
+REPLY_SYSTEM = """You turn a helpdesk answer about an electricity bill into a short message to the customer.
+
+Rules:
+- Use only facts and figures from the ANSWER. Never add, change, round or drop a condition on a number.
+- Keep estimates labelled as estimates, and keep any statement that something is not shown on the bill.
+- Polite, warm and plain: 60 to 130 words. Greet with "Dear Customer," and sign off "Kind regards, Bill Helpdesk".
+- Do not promise refunds, corrections or call-backs, and do not say the provider made a mistake.
+- Never include names, addresses or account, consumer, reference or meter numbers.
+- Write in {language}. Always write numbers with Western digits (0-9) exactly as they appear in the ANSWER.
+- Return only the message."""
+
+REPLY_USER = """CUSTOMER QUESTION: {question}
+
+ANSWER: {answer}"""

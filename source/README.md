@@ -1,8 +1,8 @@
-# Utility Bill Decoder
+# Bill Helpdesk Assistant
 
 Reads K-Electric, LESCO and IESCO electricity bills (scans, screenshots, phone photos), extracts the billing details
-as structured JSON (Level 1), and answers customer questions in plain English (Level 2). It includes a Streamlit app
-and a command-line batch run that generates `output/level1.csv` and `output/level2.csv`.
+as structured JSON (Level 1), and answers customer questions in plain English (Level 2). It includes a Streamlit
+helpdesk app and a command-line batch run that generates `output/level1.csv` and `output/level2.csv`.
 
 ## Runtime and dependencies
 
@@ -32,15 +32,20 @@ cd source
 streamlit run app.py
 ```
 
-Then open http://localhost:8501 and:
-1. Upload a bill image, or pick a sample bill. The image is shown on screen.
-2. Click **Extract bill details** to see the summary amounts, dates, readings, charge and tax tables (each line
-   explained in plain English), the consumption history chart, and the raw Level 1 JSON.
-3. Ask a question in the chat box, or click a suggested question.
-4. Use **Generate level1.csv + level2.csv** in the sidebar to run the whole folder of bills and download the CSVs.
+Open http://localhost:8501, then:
 
-Errors are shown in plain language: a missing API key, an unreadable or non-image file, model or network errors,
-and bills that could not be read (the batch continues with the other bills).
+1. **Add bills:** upload one or more images, or click **Use the training bills**.
+2. **Cases:** each bill is listed with provider, bill month, amount payable, due date and status. Filter by status or
+   provider, sort by due date or amount, and tick a row to open it.
+3. **Details:** the Level 1 fields beside the bill image.
+4. **Bill check:** the four checks (Match / Doesn't match / Can't check) with the numbers compared, and why the case is
+   Ready or Needs review.
+5. **Questions and reply:** type the customer's question, get an answer, then draft a reply in English or Urdu, edit it
+   and copy it.
+6. **Usage history:** a chart of monthly units with unusual months pointed out.
+7. **Generate CSV files** in the sidebar processes a whole folder.
+
+A missing key, an unreadable image or a model error is explained on the case, and the other bills carry on.
 
 ## Generate the CSV files
 
@@ -61,6 +66,12 @@ The run writes `output/level1.csv` (10 rows) and `output/level2.csv` (120 rows).
 `question_id` and `question` are kept exactly as in the templates. The files are UTF-8, with quoting done by
 Python's `csv` module, and each JSON object sits on one line.
 
+Check the results and build the submission ZIP:
+
+```bash
+python make_submission.py
+```
+
 Other commands:
 
 ```bash
@@ -73,7 +84,7 @@ python -m pytest -q                                                    # offline
 ## How it works
 
 ```
-bill image ──► vision model (forced tool call, strict JSON schema)
+bill image ──► vision model (fills a fixed JSON schema through a tool call)
                   │  full page + zoomed top/bottom crops
                   ▼
              normalise in code (numbers, CR → negative, subsidies negative, dates, months, highest late amount)
@@ -92,11 +103,13 @@ bill image ──► vision model (forced tool call, strict JSON schema)
 | Module | Purpose |
 |---|---|
 | `schema.py` | Tool schema the model fills; Level 1 field list |
-| `prompts.py` | All prompts (also in [`docs/API_PROMPTS.md`](../docs/API_PROMPTS.md)) |
+| `prompts.py` | All prompts (also in [`trajectory/API_PROMPTS.md`](../trajectory/API_PROMPTS.md)) |
 | `llm.py` | Image loading and EXIF fix, crops, Anthropic call wrapper, friendly errors |
 | `normalize.py` | Deterministic clean-up and the Level 1 projection |
 | `validate.py` | Arithmetic and sanity checks that trigger a re-read |
 | `extract.py` | Orchestration, re-read loop, cache |
+| `checks.py` | The four bill checks and the case status shown to staff |
+| `reply.py` | Draft reply, with every figure checked against the answer |
 | `answers.py` | Level 2 calculators and routing; model fallback for other questions |
 | `pipeline.py` / `__main__.py` | Batch CSV generation and the command line |
 | `evaluate.py` | Compares extraction with the hand-labelled fixtures |
@@ -129,6 +142,13 @@ bill image ──► vision model (forced tool call, strict JSON schema)
     (including GST and ED on FPA) becomes taxes.
 - **Never guess.** Grey boxes, blanks and unreadable values become `null`. Handwriting and stamps are ignored.
   Personal identifiers are never extracted.
+- **Bill check.** The checks use a tolerance of PKR 1 and never change extracted values. LESCO/IESCO bills print Total FPA
+  outside the charges subtotal, or leave it out of the current bill, so those cases show "Doesn't match" and Needs review,
+  as the guide's rules require, with a note that the difference equals the FPA.
+- **Draft replies can't invent figures.** The model words the reply, then code compares every number with the answer. If a
+  new number appears, or the call fails, a fixed template is used.
+- **Payments older than the bill.** KE prints a payment beside each billed month. When the payment date is before that
+  month, the answer says so and doesn't count the bill as paid.
 - **Cost and reproducibility.** Results are cached by image hash, model and prompt version.
 
 ## Known limitations
@@ -148,11 +168,11 @@ bill image ──► vision model (forced tool call, strict JSON schema)
 
 | Category | Used |
 |---|---|
-| LLMs / APIs in the solution | Anthropic Messages API: `claude-sonnet-5-5` (set by `MODEL_NAME`) for bill extraction from images (vision + forced tool call) and for free-form questions in the app |
+| LLMs / APIs in the solution | Anthropic Messages API: `claude-opus-5-6` (set by `MODEL_NAME`) for reading bill images, for free-form questions in the app and for wording draft replies |
 | Other AI or cloud services | none |
 | OCR libraries | none (the vision model reads the images directly) |
 | Ready-made invoice/receipt extraction services | none |
-| AI coding tools used to write the code | Claude (Anthropic, `claude-opus-5-5`) used as a coding agent through the Claude app |
+| AI coding tools used to write the code | Claude (Anthropic) used as a coding agent through the Claude app: `claude-opus-5-5` for the first version, `claude-opus-5-6` for the helpdesk version |
 
-Prompts and trajectory: [`docs/API_PROMPTS.md`](../docs/API_PROMPTS.md) (runtime prompts and schema) and
-[`docs/AI_TRAJECTORY.md`](../docs/AI_TRAJECTORY.md) (coding-agent prompts and history).
+Prompts and trajectory: [`trajectory/API_PROMPTS.md`](../trajectory/API_PROMPTS.md) (runtime prompts and schema) and
+[`trajectory/AI_TRAJECTORY.md`](../trajectory/AI_TRAJECTORY.md) (coding-agent prompts and history).

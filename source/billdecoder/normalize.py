@@ -121,7 +121,7 @@ def normalize_record(raw: dict) -> dict:
     r["bill_month"] = to_month(r.get("bill_month"))
     for k in ("reading_date", "issue_date", "due_date"):
         r[k] = to_date(r.get(k))
-    for k in ("sanctioned_load_kw", "previous_reading", "current_reading", "units_consumed", "total_charges",
+    for k in ("sanctioned_load_kw", "previous_reading", "current_reading", "units_consumed", "multiplying_factor", "total_charges",
               "total_taxes", "current_bill", "arrears", "payable_within_due_date", "payable_after_due_date"):
         r[k] = to_number(r.get(k))
 
