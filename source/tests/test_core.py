@@ -257,16 +257,16 @@ def test_no_credit_is_explained(monkeypatch):
     from dataclasses import replace
 
     import anthropic
-    import httpx
 
     from billdecoder.config import get_settings
     from billdecoder.llm import AnthropicClient
 
     client = AnthropicClient(replace(get_settings(), api_key="test"))
-    response = httpx.Response(400, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+    error = anthropic.BadRequestError.__new__(anthropic.BadRequestError)
+    Exception.__init__(error, "400 Your credit balance is too low")
 
     def fail(**_):
-        raise anthropic.BadRequestError("400 Your credit balance is too low", response=response, body=None)
+        raise error
 
     monkeypatch.setattr(client.client.messages, "create", fail)
     with pytest.raises(LLMError, match="no credit left"):
