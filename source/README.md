@@ -8,7 +8,7 @@ helpdesk app and a command-line batch run that generates `output/level1.csv` and
 
 - **Python 3.13** (developed and tested on 3.13; 3.12 also works)
 - Exact dependency versions are pinned in [`requirements.txt`](requirements.txt): anthropic 2.17.0, streamlit 1.68.0,
-  pandas 3.0.5, pillow 13.0.0.post1, python-dotenv 1.2.3, pytest 9.1.1
+  pandas 3.0.5, pillow 13.0.0, python-dotenv 1.2.3, pytest 9.1.1
 - An Anthropic API key
 
 ## Setup
