@@ -251,3 +251,23 @@ def test_extraction_request_suits_current_models(monkeypatch):
     monkeypatch.setattr(client.client.messages, "create", lambda **k: (sent.append(k), replies.pop(0))[1])
     assert client.call_tool("s", [{"type": "text", "text": "x"}], {"name": "record_bill"}) == {"provider": "KE"}
     assert len(sent) == 2 and all(k["tool_choice"] == {"type": "auto"} and "temperature" not in k for k in sent)
+
+
+def test_no_credit_is_explained(monkeypatch):
+    from dataclasses import replace
+
+    import anthropic
+    import httpx
+
+    from billdecoder.config import get_settings
+    from billdecoder.llm import AnthropicClient
+
+    client = AnthropicClient(replace(get_settings(), api_key="test"))
+    response = httpx.Response(400, request=httpx.Request("POST", "https://api.anthropic.com/v1/messages"))
+
+    def fail(**_):
+        raise anthropic.BadRequestError("400 Your credit balance is too low", response=response, body=None)
+
+    monkeypatch.setattr(client.client.messages, "create", fail)
+    with pytest.raises(LLMError, match="no credit left"):
+        client.complete("s", "u")

@@ -100,6 +100,9 @@ class AnthropicClient:
         except a.APIConnectionError as exc:
             raise LLMError("Could not reach the model API (network error).") from exc
         except a.APIStatusError as exc:
+            if "credit balance is too low" in str(exc).lower():
+                raise LLMError("The API account has no credit left. Add credit at "
+                               "https://platform.claude.com/buy_credits and run this again.") from exc
             raise LLMError(f"Model API error {exc.status_code}: {getattr(exc, 'message', exc)}") from exc
 
     def call_tool(self, system: str, content: list[dict], tool: dict, max_tokens: int = 20000) -> dict:
