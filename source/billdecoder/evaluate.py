@@ -8,8 +8,9 @@ import json
 import sys
 from pathlib import Path
 
-from .config import SOURCE_DIR, get_settings
+from .config import SOURCE_DIR, ConfigError, get_settings
 from .extract import extract_bill
+from .llm import BillImageError, LLMError
 from .normalize import normalize_record, to_level1
 from .pipeline import find_image, provider_hint
 from .schema import LEVEL1_FIELDS
@@ -66,4 +67,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except (ConfigError, BillImageError, LLMError) as err:
+        sys.exit(f"Error: {err}")
