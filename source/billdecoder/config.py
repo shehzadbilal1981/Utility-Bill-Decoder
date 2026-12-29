@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover
 SOURCE_DIR = Path(__file__).resolve().parent.parent
 
 # Bump when prompts or the extraction schema change, so cached results are not reused.
-PROMPT_VERSION = "v3"
+PROMPT_VERSION = "v4"
 
 
 class ConfigError(RuntimeError):
@@ -40,6 +40,7 @@ class Settings:
     cache_dir: Path
     use_cache: bool
     request_timeout: float
+    effort: str
 
     def require_api_key(self) -> str:
         if not self.api_key or self.api_key.startswith("your-"):
@@ -56,11 +57,12 @@ def get_settings() -> Settings:
         cache_dir = SOURCE_DIR / cache_dir
     return Settings(
         model_provider=os.getenv("MODEL_PROVIDER", "anthropic").strip().lower(),
-        model_name=os.getenv("MODEL_NAME", "claude-sonnet-5-5").strip(),
+        model_name=os.getenv("MODEL_NAME", "claude-opus-5-6").strip(),
         api_key=(os.getenv("ANTHROPIC_API_KEY") or os.getenv("API_KEY") or "").strip() or None,
         use_tiles=_bool("EXTRACT_USE_TILES", True),
         max_repair_passes=int(os.getenv("EXTRACT_REPAIR_PASSES", "1")),
         cache_dir=cache_dir,
         use_cache=_bool("USE_CACHE", True),
-        request_timeout=float(os.getenv("REQUEST_TIMEOUT", "180")),
+        request_timeout=float(os.getenv("REQUEST_TIMEOUT", "300")),
+        effort=(os.getenv("MODEL_EFFORT") or "high").strip().lower(),
     )

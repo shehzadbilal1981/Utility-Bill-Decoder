@@ -30,3 +30,21 @@ GitHub access.
 - **Fixtures instead of ground truth.** The training data has no answers, so the agent hand-transcribed 4 training
   bills into the model's output format. They test the whole post-model pipeline offline, and `billdecoder.evaluate`
   scores live extraction against them.
+
+## Session 2: Tuesday 29 December 2026 (Challenge 002)
+
+Coding agent: Claude, model `claude-opus-5-6`, through the Claude app.
+
+| # | Prompt to the coding agent | What the agent did |
+|---|---|---|
+| 1 | *(Attached the Challenge 002 guide.)* "We need to work on this project, what do you need from my side ... creating new branch for challenge-002. Can you go over the project details I will provide zip of test and train folder" | Read the guide, reviewed the existing repo, created the `challenge-002` branch and listed the gaps. Found that "What am I paying before taxes?" was answered with the tax total. |
+| 2 | *(Attached the data zip.)* "for anthropic key, can we use this account to generate the one?" | Explained API billing. Confirmed the bills, templates and 12 questions match the existing data. Started building. |
+| 3 | "complete the project, I will get the API key" | Built the bill checks, case status, reply drafting, new calculators, helpdesk app and tests, and updated the docs. |
+
+Problems found and fixed in this session:
+
+- The first version forced a tool call, which current Claude models reject. It now asks for the call and retries once.
+- A hand-labelled training value was wrong (IESCO_0004, December 2025: 102 units, not 182).
+- KE payments dated before the billed month were treated as part-payments of that bill.
+- Broad keyword matching sent some questions to the wrong calculator. Unmatched questions now go to the model.
+- The yearly set-aside now says when unpaid bills may be counted twice.

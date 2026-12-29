@@ -161,7 +161,11 @@ def q_late_payment(v: BillView) -> str:
     r = v.r
     pw, due = r.get("payable_within_due_date"), r.get("due_date")
     opts = [o for o in r.get("late_payment_options") or [] if o.get("payable_amount") is not None or o.get("surcharge_amount") is not None]
-    if pw is not None and pw <= 0:
+    if pw is None:
+        return ("The amount payable by the due date isn't readable on this bill, so I can't say how much a late payment "
+                "would add." + (f" The highest late amount printed is {pkr(r['payable_after_due_date'])}."
+                                if r.get("payable_after_due_date") is not None else ""))
+    if pw <= 0:
         return (f"Nothing is payable on this bill (amount payable {pkr(pw)}), so no late payment surcharge applies.")
     if not opts and r.get("payable_after_due_date") is None:
         return "The bill does not show the late payment surcharge or the amount payable after the due date."
@@ -174,12 +178,18 @@ def q_late_payment(v: BillView) -> str:
             sur = pay - pw
         label = o.get("window") or "after the due date"
         rate = f" ({o['surcharge_rate']})" if o.get("surcharge_rate") else ""
-        parts.append(f"{label}: a late payment surcharge of {pkr(sur)}{rate}, making the total {pkr(pay)}")
+        if pay is None and sur is not None and pw is not None:
+            pay = pw + sur
+        amount = f"a late payment surcharge of {pkr(sur)}{rate}" if sur is not None else "a late payment surcharge"
+        parts.append(f"{label}: {amount}" + (f", making the total {pkr(pay)}" if pay is not None else ""))
     if parts:
         ans += " If you pay late: " + "; ".join(parts) + "."
     else:
         pa = r.get("payable_after_due_date")
         ans += f" After the due date the amount payable becomes {pkr(pa)}, i.e. {pkr(pa - pw)} more."
+    totals = [o["payable_amount"] for o in opts if o.get("payable_amount") is not None]
+    if len(totals) > 1 and totals[0] != totals[-1]:
+        ans += " These are alternative totals depending on when you pay; the surcharges are not added together."
     return ans
 
 
@@ -212,7 +222,7 @@ def q_average(v: BillView) -> str:
         diff = v.units - avg
         rel = "above" if diff > 0 else "below"
         ans += (f" This month ({mname(v.bm)}) you used {units_str(v.units)}, which is {num(abs(diff), 1)} units "
-                f"({pct(abs(diff), avg)}) {rel} that average." if diff else " This month is exactly at the average.")
+                f"{f'({pct(abs(diff), avg)}) ' if avg > 0 else ''}{rel} that average." if diff else " This month is exactly at the average.")
     return ans
 
 
@@ -243,10 +253,12 @@ def q_payments(v: BillView) -> str:
         bh = [h for h in bh if h["month"] < v.bm]
     if not bh:
         return "The bill does not show a payment history, so I can't check whether every bill was paid."
-    unpaid, partial, paid, nothing_due = [], [], [], []
+    unpaid, partial, paid, nothing_due, unmatched = [], [], [], [], []
     for h in bh:
         b, p = h["billed_amount"], h.get("payment_amount")
-        if b <= 0:
+        if h.get("pay_date") and h["pay_date"][:7] < h["month"]:
+            unmatched.append(h)  # paid before the bill's month, so it can't be a payment of that bill
+        elif b <= 0:
             nothing_due.append(h)
         elif p is None or p == 0:
             unpaid.append(h)
@@ -260,7 +272,15 @@ def q_payments(v: BillView) -> str:
         ans = f"The bill only shows payment history for {n} month{'s' if n != 1 else ''} ({span}), not 12, so I can only check those. "
     else:
         ans = f"Checking the {n} months of billing history shown ({span}): "
-    if not unpaid and not partial:
+    if unmatched:
+        ans += ("The latest payments printed are " + ", ".join(
+            f"{pkr(h['payment_amount'])} on {dname(h['pay_date'])}" for h in sorted(unmatched, key=lambda h: h["pay_date"]))
+            + ". They were made before the bills printed beside them (" + ", ".join(
+            f"{mname(h['month'])}: {pkr(h['billed_amount'])}" for h in unmatched)
+            + "), so the bill shows no payment made against those bills.")
+        if paid or partial or unpaid:
+            ans += f" Of the other bills shown, {len(paid)} were paid in full and {len(partial) + len(unpaid)} were not."
+    elif not unpaid and not partial:
         ans += f"{'Of those, e' if n < 12 else 'e'}very bill shown was paid in full ({len(paid)} paid"
         ans += f", {len(nothing_due)} with nothing due)." if nothing_due else ")."
     else:
@@ -281,8 +301,10 @@ def q_payments(v: BillView) -> str:
     arr = v.r.get("arrears")
     if arr is not None and arr > 0:
         ans += f" This bill also carries arrears of {pkr(arr)} from earlier unpaid amounts."
-    elif arr is not None and n < 12:
-        ans += f" The previous balance carried into this bill is {pkr(arr)}, so nothing was outstanding when this bill was issued."
+    elif arr is not None and arr < 0:
+        ans += f" The previous balance on this bill is {pkr(arr)}, a credit, so nothing was outstanding when this bill was issued."
+    elif arr == 0:
+        ans += " This bill shows no arrears, so nothing was outstanding when it was issued."
     return ans
 
 
@@ -376,9 +398,19 @@ def q_set_aside(v: BillView) -> str:
     if len(billed) >= 10:
         total = sum(b for _, b in billed)
         avg = total / len(billed)
-        ans = (f"Set aside about {pkr(round(avg))} a month. The bill history shows {len(billed)} monthly bills from "
+        if avg <= 0:
+            return (f"You don't need to set anything aside based on this history: the {len(billed)} monthly bills from "
+                    f"{mname(billed[0][0])} to {mname(billed[-1][0])} total {pkr(round(total))}, which is a credit balance "
+                    f"rather than an amount to pay.")
+        ans = (f"Estimate: set aside about {pkr(round(avg))} a month. The bill history shows {len(billed)} monthly bills from "
                f"{mname(billed[0][0])} to {mname(billed[-1][0])} totalling {pkr(round(total))}; divided by "
                f"{len(billed)} that is {pkr(avg, 2)} per month (based on amounts billed, as printed).")
+        unpaid = [m for m, b in billed if b > 0 and not v.billing[m].get("payment_amount")]
+        paid_total = sum(v.billing[m].get("payment_amount") or 0 for m, _ in billed)
+        if unpaid and 0 < paid_total < total:
+            ans += (f" Note: no payment is shown for {len(unpaid)} of these bills, and later bills may include those unpaid amounts, "
+                    f"so this could be on the high side. The payments shown total {pkr(round(paid_total))}, or about "
+                    f"{pkr(round(paid_total / len(billed)))} a month.")
         cb = v.r.get("current_bill")
         if cb is not None:
             ans += f" For comparison, this month's current bill is {pkr(cb)}."
@@ -393,8 +425,8 @@ def q_set_aside(v: BillView) -> str:
     return (f"Estimate: set aside about {pkr(round(yearly / 12))} a month. The bill doesn't print 12 months of bill amounts "
             f"(only {len(v.billing)} shown), so I estimated: your last {len(last12)} months of usage total "
             f"{num(total_units)} units; at your average cost of PKR {rate:,.2f} per unit ({how}) that is about "
-            f"{pkr(round(yearly))} a year, or {pkr(round(yearly / 12))} per month. Summer months cost more, so the "
-            f"monthly set-aside smooths that out." + (" Net-metering credits are not included, so your actual "
+            f"{pkr(round(yearly))} a year, or {pkr(round(yearly / 12))} per month. Actual rates vary "
+            f"with usage." + (" Net-metering credits are not included, so your actual "
             f"payments may be lower." if v.net_metered else ""))
 
 
@@ -418,7 +450,7 @@ def q_same_as_last_month(v: BillView) -> str:
     if prev_u is not None and prev_u > 0:
         est = fixed + variable_rate * prev_u
         basis = (f"fixed charges of {pkr(fixed)} plus {pkr(variable_rate, 2)} per unit" if fixed
-                 else f"this bill's average of {pkr(cb / units, 2)} per unit (current bill {pkr(cb)} / {units_str(units)})")
+                 else f"an average of {pkr(cb / units, 2)} per unit, from the current bill of {pkr(cb)} divided by {units_str(units)}")
         parts.append(f"Last month ({mname(prev_m)}) you used {units_str(prev_u)}. At this bill's rates ({basis}), the same "
                      f"usage would cost roughly {pkr(round(est))}{fpa_note}.")
         hb = v.billing.get(prev_m, {}).get("billed_amount")
@@ -448,27 +480,149 @@ def q_taxes(v: BillView) -> str:
     return ans
 
 
+def _charges_before_tax(v: BillView) -> tuple[float | None, str]:
+    """Pre-tax amount for this month and how it was found."""
+    tc, tt, cb = v.r.get("total_charges"), v.r.get("total_taxes"), v.r.get("current_bill")
+    if None not in (cb, tt) and (tc is None or _close(cb - tt, tc, 0.011, 0.0)):
+        return round(cb - tt, 2), f"That is the current bill minus {pkr(tt)} in taxes and duties."
+    if tc is not None:
+        taxes = f" Taxes of {pkr(tt)} are added to it." if tt is not None else ""
+        return tc, f"That is the charges subtotal printed on the bill.{taxes}"
+    return None, ""
+
+
+def q_before_taxes(v: BillView) -> str:
+    amount, how = _charges_before_tax(v)
+    if amount is None:
+        return "The bill doesn't show the charges and taxes clearly enough to separate them."
+    cb = v.r.get("current_bill")
+    share = f", about {pct(amount, cb)} of your current bill of {pkr(cb)}" if cb and 0 < amount <= cb else ""
+    ans = f"Your charges before taxes are {pkr(amount)}{share}. {how}"
+    fpa = v.fpa_amount()
+    if v.r.get("layout") == "digital_breakdown" and fpa:
+        ans += f" The fuel price adjustment of {pkr(fpa)} is printed separately and is not included."
+    return ans
+
+
+def q_cost_per_unit(v: BillView) -> str:
+    cb = v.r.get("current_bill")
+    if cb is None or not v.units or v.units <= 0:
+        return "The bill doesn't show a current bill amount and a positive number of units, so I can't work out a cost per unit."
+    ans = (f"About {pkr(cb / v.units, 2)} per unit, including taxes. This is an estimate: the current bill of {pkr(cb)} "
+           f"divided by {units_str(v.units)}.")
+    before, _ = _charges_before_tax(v)
+    if before is not None and before <= cb:
+        ans += f" Without taxes, it is about {pkr(before / v.units, 2)}."
+    if v.net_metered:
+        ans += " Net-metering credits are not included."
+    return ans
+
+
+_MONTH = re.compile(r"\b(" + "|".join(f"{m}|{m[:3]}" for m in MONTH_NAMES) + r")\b[\s,'-]*(20\d\d)?", re.I)
+
+
+def _named_month(v: BillView, question: str) -> str | None:
+    """The one month named in the question. Without a year, take the latest such month up to the bill month."""
+    found = _MONTH.findall(question)
+    if len(found) != 1 or not v.bm:
+        return None
+    name, year = found[0]
+    month = next(i for i, m in enumerate(MONTH_NAMES, 1) if m[:3].lower() == name[:3].lower())
+    if year:
+        return f"{year}-{month:02d}"
+    bill_year = int(v.bm[:4])
+    ym = f"{bill_year}-{month:02d}"
+    return ym if ym < v.bm else f"{bill_year - 1}-{month:02d}"
+
+
+def q_compare_month(v: BillView, question: str) -> str:
+    ym = _named_month(v, question)
+    if ym is None or v.units is None:
+        return "The bill month or this month's units aren't readable, so I can't make that comparison."
+    then = v.units_for(ym)
+    if then is None:
+        return (f"The bill doesn't show units for {mname(ym)}, so I can't compare. This month ({mname(v.bm)}) shows "
+                f"{units_str(v.units)}.")
+    diff = v.units - then
+    if diff == 0:
+        return f"Your usage is the same: {units_str(v.units)} in both {mname(v.bm)} and {mname(ym)}."
+    change = f", or about {pct(abs(diff), then)}" if then > 0 else ""
+    return (f"You used {'more' if diff > 0 else 'less'}. This month ({mname(v.bm)}) shows {units_str(v.units)} and "
+            f"{mname(ym)} shows {num(then)}, so usage is {'up' if diff > 0 else 'down'} by {num(abs(diff))} units{change}.")
+
+
+def q_why_high(v: BillView) -> str:
+    """Set out what the bill shows about the size of this bill, without claiming a cause it can't show."""
+    r, cb = v.r, v.r.get("current_bill")
+    if cb is None:
+        return "The current bill amount isn't readable, so I can't explain what makes it up."
+    ans = f"Your current bill is {pkr(cb)}" + (f" for {units_str(v.units)}" if v.units is not None else "") + "."
+    if v.bm and v.units is not None:
+        points = []
+        hist = v.prev12()
+        for ym, label in ((add_months(v.bm, -1), "last month"), (add_months(v.bm, -12), "the same month last year")):
+            u = v.usage.get(ym)
+            if u is not None:
+                d = v.units - u
+                points.append(f"{num(abs(d))} units {'more' if d > 0 else 'fewer'} than {label} ({mname(ym)}: {num(u)})"
+                              if d else f"the same as {label} ({mname(ym)}: {num(u)})")
+        if hist:
+            avg = mean(u for _, u in hist)
+            points.append(f"{'above' if v.units > avg else 'at or below'} your average of {num(avg, 1)} units a month")
+        if points:
+            ans += " Your usage is " + "; ".join(points) + "."
+    big = sorted((c for c in r.get("charges") or [] if c["amount"] > 0), key=lambda c: -c["amount"])[:3]
+    if big:
+        ans += " The largest charges are " + ", ".join(f"{c['label'] or c['type']} ({pkr(c['amount'])})" for c in big) + "."
+    credits = [c for c in r.get("charges") or [] if c["amount"] < 0]
+    if credits:
+        ans += " These lines reduce it: " + ", ".join(f"{c['label'] or c['type']} ({pkr(c['amount'])})" for c in credits) + "."
+    if r.get("total_taxes") is not None:
+        ans += f" Taxes add {pkr(r['total_taxes'])}."
+    arr, pw = r.get("arrears"), r.get("payable_within_due_date")
+    if arr and arr > 0 and pw is not None:
+        ans += f" The amount payable, {pkr(pw)}, also includes {pkr(arr)} in arrears from earlier bills."
+    return ans + " The bill doesn't show which appliances used the electricity."
+
+
 # ----------------------------------------------------------------------------- routing
 INTENTS: list[tuple[str, re.Pattern, Callable[[BillView], str]]] = [
     ("net_metering", re.compile(r"net[- ]?meter|solar", re.I), q_net_metering),
     ("fpa", re.compile(r"fuel|\bFPA\b|\bFCA\b", re.I), q_fpa),
-    ("late_payment", re.compile(r"\blate\b|pay on time|after the due date|surcharge", re.I), q_late_payment),
+    ("late_payment", re.compile(r"\bpay(ing|ment)?\b.*\blate\b|\blate (pay|fee|surcharge)|pay on time|(pay|miss).*after the due date|miss the due date", re.I), q_late_payment),
     ("same_month_last_year", re.compile(r"same month last year", re.I), q_same_month_last_year),
     ("summer_winter", re.compile(r"summer.*winter|winter.*summer", re.I), q_summer_winter),
     ("payments", re.compile(r"paying every|paid every|payments? (for|history)|have i been paying", re.I), q_payments),
     ("same_as_last_month", re.compile(r"same units as last month|same (usage|consumption) as last month", re.I), q_same_as_last_month),
-    ("set_aside", re.compile(r"set aside|spread .*evenly|budget", re.I), q_set_aside),
-    ("forecast", re.compile(r"expect .*next month|next month|forecast|predict", re.I), q_forecast),
+    ("set_aside", re.compile(r"set aside|spread .*evenly", re.I), q_set_aside),
+    ("forecast", re.compile(r"units.*next month|next month.*units|(forecast|predict).*(units|usage|consumption)", re.I), q_forecast),
     ("trend3", re.compile(r"last (3|three) months|gone up or down", re.I), q_trend3),
-    ("taxes", re.compile(r"\btax(es)?\b", re.I), q_taxes),
+    ("before_taxes", re.compile(r"(before|without|excluding|exclusive of|minus) (any |the )?tax", re.I), q_before_taxes),
+    ("cost_per_unit", re.compile(r"(each|per|one|a single) unit.*\bcost|\bcost.*(each|per|one|a single) unit|per[- ]unit (cost|price|rate)", re.I), q_cost_per_unit),
+    ("why_high", re.compile(r"\bwhy\b.*\b(so|this|too) (high|much|big|expensive)|\bwhy\b.*bill.*\b(high|higher|increase|gone up)", re.I), q_why_high),
+    ("taxes", re.compile(r"(how much|what|total|share|percent).*\btax(es)?\b", re.I), q_taxes),
     ("highest_month", re.compile(r"highest units|most units|highest consumption|highest usage", re.I), q_highest_month),
     ("average", re.compile(r"average monthly units|average.*units|units.*average", re.I), q_average),
 ]
 
 
+_COMPARE = re.compile(r"compar|versus|\bvs\b|\bthan\b|differ", re.I)
+_USAGE = re.compile(r"\bus(e|ed|age|ing)\b|units|consum", re.I)
+_MONEY = re.compile(r"\bpaid\b|\bpay|\bcost|\bamount|\brs\b|\bpkr\b", re.I)
+
+
+def is_month_comparison(question: str) -> bool:
+    """A usage comparison with exactly one named month, such as 'How does my usage compare with July 2025?'."""
+    return bool(len(_MONTH.findall(question)) == 1 and _COMPARE.search(question) and _USAGE.search(question)
+                and not _MONEY.search(question))
+
+
 def match_intent(question: str) -> tuple[str, Callable[[BillView], str]] | None:
+    question = question or ""
+    if is_month_comparison(question):
+        return "compare_month", lambda v: q_compare_month(v, question)
     for name, pattern, fn in INTENTS:
-        if pattern.search(question or ""):
+        if pattern.search(question):
             return name, fn
     return None
 

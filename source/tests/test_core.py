@@ -142,3 +142,112 @@ def test_batch_pipeline_writes_valid_csvs(tmp_path, monkeypatch):
     for row in l1:
         assert list(json.loads(row["json"])) == LEVEL1_FIELDS
     assert all(r["answer"].strip() for r in l2)
+
+
+# ----------------------------------------------------------------------------- Challenge 002
+from billdecoder.checks import CANT_CHECK, MATCH, MISMATCH, NEEDS_REVIEW, READY, case_status, run_checks  # noqa: E402
+from billdecoder.llm import LLMError  # noqa: E402
+from billdecoder.reply import draft_reply  # noqa: E402
+
+
+def results(rec):
+    checks = run_checks(to_level1(rec), rec)
+    return {c.name: c for c in checks}, case_status(to_level1(rec), checks)
+
+
+def test_checks_all_match_is_ready():
+    c, (status, reasons) = results(load("KESC_0008"))
+    assert [x.result for x in c.values()] == [MATCH] * 4 and status == READY and reasons == []
+
+
+def test_checks_combined_tax_cant_be_checked():
+    c, (status, _) = results(load("LESCO_0006"))
+    assert c["Taxes"].result == CANT_CHECK and "combined" in c["Taxes"].note and status == READY
+
+
+def test_checks_fpa_outside_subtotal_needs_review_with_reason():
+    c, (status, _) = results(load("IESCO_0004"))
+    assert c["Charges"].result == MISMATCH and "fuel adjustment" in c["Charges"].note
+    assert c["Current bill"].result == MATCH  # 3,268 vs 3,267: exactly PKR 1 is still a match
+    assert status == NEEDS_REVIEW
+
+
+def test_checks_several_meter_rows_cant_be_checked():
+    c, (status, _) = results(load("KESC_0004"))
+    assert c["Units"].result == CANT_CHECK and "several reading rows" in c["Units"].note and status == READY
+
+
+def test_checks_apply_multiplying_factor_and_leave_values_alone():
+    rec = load("KESC_0008")
+    rec.update(multiplying_factor=40, units_consumed=6040)
+    before = json.dumps(to_level1(rec))
+    assert results(rec)[0]["Units"].result == MATCH
+    rec["multiplying_factor"] = None
+    assert results(rec)[0]["Units"].result == MISMATCH
+    assert json.dumps(to_level1(rec)) == before
+
+
+@pytest.mark.parametrize("field", ["due_date", "payable_within_due_date"])
+def test_missing_due_date_or_amount_needs_review(field):
+    rec = load("KESC_0008")
+    rec[field] = None
+    assert results(rec)[1][0] == NEEDS_REVIEW
+
+
+@pytest.mark.parametrize("question,expected", [
+    ("What am I paying before taxes?", ["2,860.62", "83.4%", "3,430.24", "569.62"]),
+    ("How does my usage this month compare with July 2025?", ["151", "239", "88 units", "36.8%"]),
+    ("Roughly what does each unit cost me?", ["22.72", "18.94", "estimate"]),
+])
+def test_guide_sample_questions(question, expected):
+    ans, method = answer_question(load("KESC_0008"), question)
+    assert method.startswith("calculator:")
+    assert all(e in ans for e in expected), ans
+
+
+@pytest.mark.parametrize("question", [
+    "What is the Additional Surcharge (PHL)?", "Can I pay next month instead?", "When is my due date?",
+    "How much did I pay compared to March?"])
+def test_other_questions_go_to_the_model(question):
+    assert match_intent(question) is None
+
+
+def test_payments_older_than_the_bill_are_not_matched_to_it():
+    ans, _ = answer_question(load("KESC_0004"), QUESTIONS[7])
+    assert "part-payment" not in ans and "no payment made against those bills" in ans
+
+
+class FakeClient:
+    def __init__(self, text=None):
+        self.text = text
+
+    def complete(self, *a, **k):
+        if self.text is None:
+            raise LLMError("offline")
+        return self.text
+
+
+def test_draft_reply_rejects_invented_figures_and_survives_errors():
+    answer = "You pay PKR 3,430 by 21 April 2026."
+    assert draft_reply("q", answer, FakeClient("Dear Customer, please pay PKR 3,430."))[0].endswith("3,430.")
+    for client in (FakeClient("Please pay PKR 3,500."), FakeClient(None), None):
+        text, _ = draft_reply("q", answer, client)
+        assert answer in text and text.startswith("Dear Customer")
+
+
+def test_extraction_request_suits_current_models(monkeypatch):
+    """No forced tool choice or sampling settings; a reply without the tool call is asked again."""
+    from dataclasses import replace
+    from types import SimpleNamespace as NS
+
+    from billdecoder.config import get_settings
+    from billdecoder.llm import AnthropicClient
+
+    replies = [NS(stop_reason="end_turn", content=[NS(type="text", text="Here you go")]),
+               NS(stop_reason="tool_use", content=[NS(type="thinking", thinking=""),
+                                                   NS(type="tool_use", name="record_bill", input={"provider": "KE"})])]
+    sent = []
+    client = AnthropicClient(replace(get_settings(), api_key="test"))
+    monkeypatch.setattr(client.client.messages, "create", lambda **k: (sent.append(k), replies.pop(0))[1])
+    assert client.call_tool("s", [{"type": "text", "text": "x"}], {"name": "record_bill"}) == {"provider": "KE"}
+    assert len(sent) == 2 and all(k["tool_choice"] == {"type": "auto"} and "temperature" not in k for k in sent)

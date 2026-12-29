@@ -56,6 +56,7 @@ EXTRACTION_TOOL = {
             "previous_reading": _num,
             "current_reading": _num,
             "units_consumed": _num,
+            "multiplying_factor": {**_num, "description": "Meter multiplying factor (MF) if printed, else null."},
             "meter_registers": {
                 "type": "array",
                 "description": "Every meter-reading row printed (e.g. Energy, Off Peak, Peak, Import, Export).",
@@ -165,7 +166,8 @@ EXTRACTION_TOOL = {
         },
         "required": [
             "provider", "layout", "tariff", "sanctioned_load_kw", "bill_month", "reading_date", "issue_date",
-            "due_date", "previous_reading", "current_reading", "units_consumed", "meter_registers", "charges",
+            "due_date", "previous_reading", "current_reading", "units_consumed", "multiplying_factor",
+            "meter_registers", "charges",
             "total_charges", "taxes", "total_taxes", "current_bill", "arrears", "payable_within_due_date",
             "late_payment_options", "payable_after_due_date", "fpa", "net_metering", "usage_history",
             "billing_history", "notes",

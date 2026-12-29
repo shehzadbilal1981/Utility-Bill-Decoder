@@ -4,7 +4,7 @@ from __future__ import annotations
 from .normalize import to_month
 
 
-def _close(a, b, tol_abs=2.0, tol_rel=0.01) -> bool:
+def _close(a, b, tol_abs=1.01, tol_rel=0.0) -> bool:
     return abs(a - b) <= max(tol_abs, tol_rel * max(abs(a), abs(b)))
 
 
@@ -24,8 +24,9 @@ def check_record(r: dict) -> list[str]:
 
     prev, cur, units = r.get("previous_reading"), r.get("current_reading"), r.get("units_consumed")
     if prev is not None and cur is not None and units is not None and not r.get("net_metering", {}).get("is_net_metered"):
-        if not _close(cur - prev, units, tol_abs=1.5, tol_rel=0.0):
-            problems.append(f"current_reading - previous_reading = {cur - prev:g} but units_consumed = {units:g}.")
+        used = (cur - prev) * (r.get("multiplying_factor") or 1)
+        if not _close(used, units):
+            problems.append(f"(current_reading - previous_reading) x MF = {used:g} but units_consumed = {units:g}.")
 
     charges = r.get("charges") or []
     tc = r.get("total_charges")
