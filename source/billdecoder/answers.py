@@ -663,7 +663,7 @@ def answer_question(record: dict, question: str, client=None) -> tuple[str, str]
         return m[1](BillView(record)), f"calculator:{m[0]}"
     if client is None:
         return ("I can only answer the standard bill questions without a model connection. "
-                "Set ANTHROPIC_API_KEY to ask free-form questions."), "unavailable"
+                "Set an API key in source/.env to ask free-form questions."), "unavailable"
     import json
 
     from .prompts import QA_SYSTEM, QA_USER

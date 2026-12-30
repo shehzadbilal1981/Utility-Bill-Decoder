@@ -7,9 +7,9 @@ helpdesk app and a command-line batch run that generates `output/level1.csv` and
 ## Runtime and dependencies
 
 - **Python 3.13** (developed and tested on 3.13; 3.12 also works)
-- Exact dependency versions are pinned in [`requirements.txt`](requirements.txt): anthropic 2.17.0, streamlit 1.68.0,
+- Exact dependency versions are pinned in [`requirements.txt`](requirements.txt): google-genai 3.12.0, anthropic 2.17.0, streamlit 1.68.0,
   pandas 3.0.5, pillow 13.0.0, python-dotenv 1.2.3, pytest 9.1.1
-- An Anthropic API key
+- A Google Gemini API key from [Google AI Studio](https://aistudio.google.com) (or an Anthropic API key, see below)
 
 ## Setup
 
@@ -19,8 +19,10 @@ python -m venv .venv
 source .venv/bin/activate            # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 cp .env.example .env                 # Windows: copy .env.example .env
-# edit .env and set ANTHROPIC_API_KEY=...
+# edit .env and set GEMINI_API_KEY=...
 ```
+
+To use Claude instead, set `MODEL_PROVIDER=anthropic`, `MODEL_NAME=claude-opus-5-6` and `ANTHROPIC_API_KEY` in `.env`.
 
 Bills and CSV templates are expected in `source/data/test/bills` and `source/data/test/csv` (already included here).
 The five training bills are in `source/data/train/bills`.
@@ -104,7 +106,7 @@ bill image ──► vision model (fills a fixed JSON schema through a tool call
 |---|---|
 | `schema.py` | Tool schema the model fills; Level 1 field list |
 | `prompts.py` | All prompts (also in [`trajectory/API_PROMPTS.md`](../trajectory/API_PROMPTS.md)) |
-| `llm.py` | Image loading and EXIF fix, crops, Anthropic call wrapper, friendly errors |
+| `llm.py` | Image loading and EXIF fix, crops, one client per model provider, friendly errors |
 | `normalize.py` | Deterministic clean-up and the Level 1 projection |
 | `validate.py` | Arithmetic and sanity checks that trigger a re-read |
 | `extract.py` | Orchestration, re-read loop, cache |
@@ -162,13 +164,14 @@ bill image ──► vision model (fills a fixed JSON schema through a tool call
   interpretation of "printed charges subtotal". It is documented above and easy to change in the prompt.
 - Estimates (next month's units, monthly set-aside, the bill at last month's units) use only figures on the bill.
   Tariff slabs and rates are not modelled, because outside rate data is not allowed.
-- Only the Anthropic provider is implemented (`MODEL_PROVIDER=anthropic`).
+- Free Gemini keys have per-minute and daily limits. The app waits and retries, and saved readings mean a re-run only
+  reads the bills that are left.
 
 ## AI usage
 
 | Category | Used |
 |---|---|
-| LLMs / APIs in the solution | Anthropic Messages API: `claude-opus-5-6` (set by `MODEL_NAME`) for reading bill images, for free-form questions in the app and for wording draft replies |
+| LLMs / APIs in the solution | Google Gemini API: `gemini-4-hydrogen` (set by `MODEL_NAME`) for reading bill images, for free-form questions in the app and for wording draft replies. The Anthropic API (`claude-opus-5-6`) is an optional alternative, used only when `MODEL_PROVIDER=anthropic` |
 | Other AI or cloud services | none |
 | OCR libraries | none (the vision model reads the images directly) |
 | Ready-made invoice/receipt extraction services | none |

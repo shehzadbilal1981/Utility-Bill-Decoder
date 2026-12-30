@@ -8,7 +8,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .config import PROMPT_VERSION, Settings, get_settings
-from .llm import AnthropicClient, dumps, load_image, prepare_images
+from .llm import dumps, load_image, make_client, prepare_images
 from .normalize import normalize_record, to_level1
 from .prompts import EXTRACTION_SYSTEM, EXTRACTION_USER_SINGLE, EXTRACTION_USER_TILED, REPAIR_USER
 from .schema import EXTRACTION_TOOL
@@ -39,7 +39,7 @@ def _read_bytes(source: str | Path | bytes) -> bytes:
 
 
 def extract_bill(source: str | Path | bytes, settings: Settings | None = None,
-                 client: AnthropicClient | None = None, provider_hint: str | None = None) -> Extraction:
+                 client=None, provider_hint: str | None = None) -> Extraction:
     """Extract one bill. `source` is a file path or raw image bytes."""
     settings = settings or get_settings()
     img = load_image(source)  # raises BillImageError early, before any API call
@@ -51,7 +51,7 @@ def extract_bill(source: str | Path | bytes, settings: Settings | None = None,
         record = cached["record"]
         return Extraction(record, to_level1(record), cached.get("problems", []), cached.get("passes", 1), True)
 
-    client = client or AnthropicClient(settings)
+    client = client or make_client(settings)
     images = prepare_images(img, settings.use_tiles)
     intro = EXTRACTION_USER_TILED if settings.use_tiles else EXTRACTION_USER_SINGLE
     if provider_hint:

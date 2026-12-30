@@ -18,8 +18,8 @@ SOURCE = Path(__file__).resolve().parent.parent
 def app(tmp_path, monkeypatch):
     """The app with no key, and saved readings for the four hand-labelled training bills."""
     monkeypatch.setenv("CACHE_DIR", str(tmp_path))
-    monkeypatch.setenv("ANTHROPIC_API_KEY", "")
-    monkeypatch.setenv("API_KEY", "")
+    for name in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "API_KEY"):
+        monkeypatch.setenv(name, "")
     for fx in (SOURCE / "tests" / "fixtures").glob("*.json"):
         image = next((SOURCE / "data" / "train" / "bills").glob(f"{fx.stem}.*")).read_bytes()
         record = normalize_record(json.loads(fx.read_text(encoding="utf-8")))

@@ -139,6 +139,14 @@ CUSTOMER QUESTION: {question}
 ANSWER: {answer}
 ```
 
+## Added when the provider is Gemini
+
+Gemini returns schema-matched JSON instead of a tool call, so this is added to the bill-reading system prompt:
+
+```text
+There is no `record_bill` tool in this session. Wherever these instructions mention calling it, return its input as one JSON object matching the response schema.
+```
+
 ## Tool schema the model fills
 
 ```json

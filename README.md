@@ -11,7 +11,7 @@ their details, and helps helpdesk staff answer customers.
 Quick start:
 
 ```bash
-cd source && pip install -r requirements.txt && cp .env.example .env   # add your ANTHROPIC_API_KEY
+cd source && pip install -r requirements.txt && cp .env.example .env   # add your GEMINI_API_KEY
 python -m billdecoder run --bills data/test/bills --out ../output       # generate both CSVs
 streamlit run app.py                                                    # start the app
 ```
