@@ -158,6 +158,8 @@ bill image ──► vision model (fills a fixed JSON schema through a tool call
 - Accuracy depends on the vision model's reading of small print. The KE 13-month bar-chart numbers and
   low-resolution phone photos are the weakest spots. The checks catch many slips, but not one where a value is
   misread consistently.
+- On the four hand-labelled training bills, `gemini-4-hydrogen` read 72 of 72 Level 1 fields correctly. That is a small
+  sample, so staff should still use the bill check.
 - The training data has no answer key. Expected values were hand-transcribed for 4 training bills
   (`tests/fixtures/`), and this small set is the basis for evaluation.
 - The `total_charges` choice for the digital layout (Net rather than Total Electricity Charges) is an

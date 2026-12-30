@@ -56,3 +56,5 @@ Coding agent: Claude, model `claude-opus-5-6`, through the Claude app.
 | # | Prompt to the coding agent | What the agent did |
 |---|---|---|
 | 1 | "If I will be using Google Gemini key, then do we need to update anything in code? if yes can you make the necessary changes. I will run it via Google Gemini key" | Added a Gemini client beside the Anthropic one, made it the default, and tested it with Google's SDK against a local stand-in server. |
+| 2 | *(Pasted the training score: 72/72 Level 1 fields correct with Gemini.)* | Confirmed the score and gave the commands for the test run. |
+| 3 | *(Attached the generated `level1.csv` and `level2.csv`.)* | Compared every Level 1 value with the 10 bill images and recalculated the Level 2 figures from the printed histories: no wrong values. Improved the answer code: readable late-payment dates, a note when the bill prints 0 FPA units, plainer net-metering evidence, and recent months for the forecast when last year is too uneven. The CSVs were then generated again by the code, not edited. |

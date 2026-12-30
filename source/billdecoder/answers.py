@@ -107,8 +107,8 @@ def q_net_metering(v: BillView) -> str:
         lead = "This is a net-metered (solar) connection."
     else:
         lead = "This is a standard connection, not a net-metered (solar) one."
-        if not ev:
-            ev = ["there is no net-metering label, no export/import meter readings and no net-metering credit on the bill"]
+        # Fixed wording: the model's own evidence for a standard connection is often beside the point.
+        ev = ["there is no net-metering label, no export/import meter readings and no net-metering credit on the bill"]
     if regs and not v.net_metered:
         names = ", ".join(r["name"] for r in regs if r.get("name"))
         if names:
@@ -146,6 +146,10 @@ def q_fpa(v: BillView) -> str:
     ans += f", which relates to electricity used in {mname(ref)}." if ref else ". The bill does not state which month's consumption it relates to."
     if fpa.get("units") is not None and fpa.get("rate_per_unit") is not None:
         ans += f" It is calculated on {units_str(fpa['units'])} at PKR {fpa['rate_per_unit']:g} per unit."
+    elif fpa.get("units") == 0:
+        used = v.units_for(ref) if ref else None
+        ans += " The bill's note prints 0 units for that month" + (
+            f", although its history shows {units_str(used)}, so the rate per unit can't be confirmed." if used else ".")
     elif fpa.get("units") is not None:
         ans += f" It is applied to {units_str(fpa['units'])} from that month."
     elif fpa.get("rate_per_unit") is not None:
@@ -155,6 +159,41 @@ def q_fpa(v: BillView) -> str:
         ans += (f" The FPA charge line itself is {pkr(sum(lines))}; the difference to the total is tax charged on the FPA "
                 f"(for example GST/ED on FPA).")
     return ans
+
+
+_WINDOW_DATE = re.compile(r"\b(\d{1,2})(?:[-/ ]([A-Za-z]{3,9})|[-/](\d{1,2})|--(CT))(?:[-/ ](\d{4}|\d{2}))?\b")
+
+
+def _window_text(window: str | None, due: str | None) -> str:
+    """'Till 15-OCT-26' -> 'until 15 October 2026'. Any part that isn't a clear date is kept as printed."""
+    if not window:
+        return "after the due date"
+    printed_badly = False
+
+    def date(m: re.Match) -> str:
+        nonlocal printed_badly
+        day, name, number, broken, year = m.groups()
+        if broken:  # some LESCO bills print 01-OCT as "01--CT"
+            printed_badly, name = True, "OCT"
+        month = int(number) if number else next(
+            (i for i, n in enumerate(MONTH_NAMES, 1) if n[:3].lower() == name[:3].lower()), 0)
+        if not (1 <= month <= 12 and 1 <= int(day) <= 31):
+            return m.group(0)
+        if year:
+            y = int(year) + (2000 if len(year) == 2 else 0)
+        elif due:
+            y = int(due[:4]) + (1 if month < int(due[5:7]) else 0)
+        else:
+            return f"{int(day)} {MONTH_NAMES[month - 1]}"
+        return f"{int(day)} {MONTH_NAMES[month - 1]} {y}"
+
+    text = _WINDOW_DATE.sub(date, window.strip())
+    text = re.sub(r"^(till|upto|up to|until)\b", "until", text, flags=re.I)
+    text = re.sub(r"^(from|after)\b", lambda m: m.group(1).lower(), text, flags=re.I)
+    text = re.sub(r"(\d{4}) ?- ?(?=\d)", r"\1 to ", text)
+    if re.match(r"\d.* to \d", text):
+        text = f"from {text}"
+    return text + (f" (printed as '{window.strip()}')" if printed_badly else "")
 
 
 def q_late_payment(v: BillView) -> str:
@@ -176,7 +215,7 @@ def q_late_payment(v: BillView) -> str:
         pay = o.get("payable_amount")
         if sur is None and pay is not None and pw is not None:
             sur = pay - pw
-        label = o.get("window") or "after the due date"
+        label = _window_text(o.get("window"), due)
         rate = f" ({o['surcharge_rate']})" if o.get("surcharge_rate") else ""
         if pay is None and sur is not None and pw is not None:
             pay = pw + sur
@@ -241,7 +280,7 @@ def q_summer_winter(v: BillView) -> str:
            f"(December-February) totals {num(wt)} units ({fmt(w)}). So you use {num(abs(diff))} units {more} in summer than "
            f"in winter, which is about {num(abs(sa - wa), 1)} units {more} per month on average "
            f"({num(sa, 1)} vs {num(wa, 1)} units/month)")
-    ans += f", or {sa / wa:.1f} times as much." if wa > 0 and diff > 0 else "."
+    ans += f", or {sa / wa:.1f} times as much." if wa > 0 and sa / wa >= 1.05 else "."
     if len(s) < 3 or len(w) < 3:
         ans += " Note: not all six months are readable on the bill, so averages use the months available."
     return ans
@@ -349,8 +388,13 @@ def forecast_next(v: BillView) -> tuple[float | None, str]:
             return est, (f"last year you used {units_str(ly_next)} in {mname(add_months(nxt, -12))}; this month's usage "
                          f"({units_str(v.units)}) is {ratio:.2f}x the same month last year ({units_str(ly_cur)}), so I scaled "
                          f"last year's figure by that ratio")
-        return ly_next, (f"I used last year's figure for {mname(add_months(nxt, -12))} ({units_str(ly_next)}) without "
-                         f"adjustment, because this year's change vs last year ({ratio:.2f}x) is too large to apply reliably")
+        recent = [(m, v.units_for(m)) for m in (add_months(v.bm, -2), add_months(v.bm, -1), v.bm)]
+        recent = [(m, u) for m, u in recent if u is not None]
+        months = ", ".join(f"{mname(m)}: {num(u)}" for m, u in recent)
+        return mean(u for _, u in recent), (
+            f"I averaged your most recent months ({months}). Last year's figures ({mname(add_months(v.bm, -12))}: "
+            f"{num(ly_cur)}, {mname(add_months(nxt, -12))}: {num(ly_next)}) are too different from this year's to give a "
+            f"reliable pattern")
     if ly_next is not None:
         return ly_next, f"I used the same month last year ({mname(add_months(nxt, -12))}: {units_str(ly_next)})"
     recent = [v.units_for(add_months(v.bm, -k)) for k in range(0, 3)]
@@ -440,7 +484,10 @@ def q_same_as_last_month(v: BillView) -> str:
     variable_rate = (cb - fixed) / units if units else None
     fpa = v.fpa_amount()
     fpa_note = ""
-    if v.r.get("layout") == "digital_breakdown" and fpa:
+    tc, tt = v.r.get("total_charges"), v.r.get("total_taxes")
+    outside = v.r.get("layout") == "digital_breakdown" or (
+        None not in (tc, tt) and _close(cb + (fpa or 0), tc + tt, 1.0, 0.0))
+    if fpa and outside:
         fpa_note = f" plus any fuel price adjustment (this bill's was {pkr(fpa)})"
     caveat = (" This is an estimate: it assumes this bill's charges per unit stay the same; tariff slabs, fuel "
               "adjustments and taxes can change, and it excludes arrears and late fees.")

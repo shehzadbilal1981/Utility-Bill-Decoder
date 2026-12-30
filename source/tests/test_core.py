@@ -271,3 +271,26 @@ def test_no_credit_is_explained(monkeypatch):
     monkeypatch.setattr(client.client.messages, "create", fail)
     with pytest.raises(LLMError, match="no credit left"):
         client.complete("s", "u")
+
+
+@pytest.mark.parametrize("printed,due,expected", [
+    ("Till 15-OCT-26", "2026-10-12", "until 15 October 2026"),
+    ("Upto 04/05/26", "2026-04-29", "until 4 May 2026"),
+    ("from 23-Sep-26 - 25-Sep-26", "2026-09-22", "from 23 September 2026 to 25 September 2026"),
+    ("from 21-Apr - 23-Apr", "2026-04-20", "from 21 April 2026 to 23 April 2026"),
+    ("After 01--CT", "2026-09-28", "after 1 October 2026 (printed as 'After 01--CT')"),
+    ("after 02-Jan", "2026-12-28", "after 2 January 2027"),
+    ("second stage", None, "second stage"), (None, None, "after the due date")])
+def test_late_payment_windows_read_naturally(printed, due, expected):
+    from billdecoder.answers import _window_text
+    assert _window_text(printed, due) == expected
+
+
+def test_uneven_history_uses_recent_months_and_zero_fpa_units_are_explained():
+    rec = {"bill_month": "2026-09", "units_consumed": 417, "charges": [], "fpa": {"amount": 806, "reference_month": "2026-07", "units": 0},
+           "usage_history": [{"month": m, "units": u} for m, u in
+                             (("2025-09", 30), ("2025-10", 829), ("2026-07", 327), ("2026-08", 426))]}
+    rec = normalize_record(rec)
+    assert "about 390 units for October 2026" in answer_question(rec, QUESTIONS[9])[0]
+    fpa = answer_question(rec, QUESTIONS[2])[0]
+    assert "prints 0 units" in fpa and "327 units" in fpa
