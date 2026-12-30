@@ -129,7 +129,7 @@ def test_batch_pipeline_writes_valid_csvs(tmp_path, monkeypatch):
         def complete(self, *a, **k):
             return "stub answer"
 
-    monkeypatch.setattr(pipeline, "AnthropicClient", StubClient)
+    monkeypatch.setattr(pipeline, "make_client", StubClient)
     settings = replace(get_settings(), use_cache=False)
     summary = pipeline.run_batch(ROOT.parent / "data/test/bills", tmp_path, settings=settings, workers=2)
     assert summary["failed"] == []

@@ -17,7 +17,7 @@ from billdecoder.answers import BillView, answer_question, dname, mname
 from billdecoder.checks import CANT_CHECK, MATCH, NEEDS_REVIEW, READY, Check, case_status, run_checks
 from billdecoder.config import SOURCE_DIR, ConfigError, get_settings
 from billdecoder.extract import Extraction, extract_bill
-from billdecoder.llm import AnthropicClient, BillImageError, LLMError, load_image
+from billdecoder.llm import BillImageError, LLMError, load_image, make_client
 from billdecoder.pipeline import IMAGE_EXTS, provider_hint, run_batch
 from billdecoder.reply import LANGUAGES, draft_reply
 
@@ -63,19 +63,15 @@ def cases() -> dict[str, Case]:
 
 
 @st.cache_resource(show_spinner=False)
-def get_client(_settings, model: str, key_hash: str) -> AnthropicClient:
+def get_client(_settings, model: str, key_hash: str):
     """One client per model and key; the hash makes a changed key take effect without exposing it."""
-    return AnthropicClient(_settings)
+    return make_client(_settings)
 
 
-def client_or_none(settings) -> AnthropicClient | None:
-    if not has_key(settings):
+def client_or_none(settings):
+    if not settings.has_api_key:
         return None
     return get_client(settings, settings.model_name, hashlib.sha256(settings.api_key.encode()).hexdigest())
-
-
-def has_key(settings) -> bool:
-    return bool(settings.api_key and not settings.api_key.startswith("your-"))
 
 
 def read_case(case: Case, settings) -> None:
@@ -127,7 +123,7 @@ def sidebar(settings) -> None:
                 st.download_button(f"Download {Path(path).name}", Path(path).read_bytes(), file_name=Path(path).name,
                                    mime="text/csv", width="stretch")
         st.divider()
-        st.caption(f"Model: {settings.model_name}")
+        st.caption(f"Model: {settings.model_name} ({settings.model_provider})")
 
 
 def generate(bills: Path, templates: Path, out: Path, settings) -> None:
@@ -372,9 +368,14 @@ def case_view(case: Case, settings) -> None:
 def main() -> None:
     st.set_page_config(page_title="Bill Helpdesk Assistant", page_icon="⚡", layout="wide")
     settings = get_settings()
-    sidebar(settings)
     st.title("Bill Helpdesk Assistant")
-    if not has_key(settings):
+    try:
+        settings.check_provider()
+    except ConfigError as exc:
+        st.error(f"{exc} Update source/.env and restart the app.")
+        return
+    sidebar(settings)
+    if not settings.has_api_key:
         st.warning("No API key is set, so new bills can't be read. Copy source/.env.example to source/.env, "
                    "add your key and restart the app.")
     upload_area(settings)

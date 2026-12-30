@@ -11,7 +11,7 @@ from typing import Callable
 from .answers import answer_question
 from .config import SOURCE_DIR, Settings, get_settings
 from .extract import Extraction, extract_bill
-from .llm import AnthropicClient
+from .llm import make_client
 from .schema import LEVEL1_FIELDS
 
 log = logging.getLogger(__name__)
@@ -83,7 +83,7 @@ def run_batch(bills_dir: Path, out_dir: Path, level1_template: Path | None = Non
                    for b in image_ids for q, text in standard_qs]
     bill_ids = [r["bill_id"] for r in l1_rows]
 
-    client = AnthropicClient(settings)  # fails fast on a missing key / unsupported provider
+    client = make_client(settings)  # fails fast on a missing key / unsupported provider
     results: dict[str, Extraction | Exception] = {}
 
     def work(bill_id: str):

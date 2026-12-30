@@ -48,3 +48,11 @@ Problems found and fixed in this session:
 - KE payments dated before the billed month were treated as part-payments of that bill.
 - Broad keyword matching sent some questions to the wrong calculator. Unmatched questions now go to the model.
 - The yearly set-aside now says when unpaid bills may be counted twice.
+
+## Session 3: Wednesday 30 December 2026
+
+Coding agent: Claude, model `claude-opus-5-6`, through the Claude app.
+
+| # | Prompt to the coding agent | What the agent did |
+|---|---|---|
+| 1 | "If I will be using Google Gemini key, then do we need to update anything in code? if yes can you make the necessary changes. I will run it via Google Gemini key" | Added a Gemini client beside the Anthropic one, made it the default, and tested it with Google's SDK against a local stand-in server. |

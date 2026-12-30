@@ -15,7 +15,7 @@ from pathlib import Path
 from .answers import answer_question
 from .config import SOURCE_DIR, ConfigError, get_settings
 from .extract import extract_bill
-from .llm import AnthropicClient, BillImageError, LLMError
+from .llm import BillImageError, LLMError, make_client
 from .pipeline import run_batch
 
 
@@ -58,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
                 print("Check warnings:\n- " + "\n- ".join(res.problems), file=sys.stderr)
             return 0
         if args.cmd == "ask":
-            client = AnthropicClient(settings)
+            client = make_client(settings)
             res = extract_bill(args.image, settings, client)
             answer, method = answer_question(res.record, args.question, client)
             print(f"{answer}\n\n[{method}]")
